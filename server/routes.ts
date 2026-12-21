@@ -1,13 +1,18 @@
-import type { Express } from "express";
+import type { Express, Request, Response } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { generateMCQTest, generateMCQTestBatched, type MCQQuestion } from "./openai";
 import { z } from "zod";
-import passport from "passport";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { isAuthenticated } from "./auth"; // Our new middleware
 import { randomUUID } from "crypto";
+import {
+  toPublicQuestion,
+  GenerationLimiter,
+  generationLimitsFromEnv,
+  GENERATION_FIELD_LIMITS,
+} from "./security";
 
 type JobStatus = "pending" | "completed" | "failed";
 interface GenerationJob {
@@ -21,6 +26,18 @@ interface GenerationJob {
 
 const generationJobs = new Map<string, GenerationJob>();
 
+const generationLimits = generationLimitsFromEnv(process.env);
+const generationLimiter = new GenerationLimiter(generationLimits);
+setInterval(() => generationLimiter.sweep(), 5 * 60 * 1000);
+
+function runningJobsFor(userId: string): number {
+  let count = 0;
+  for (const job of generationJobs.values()) {
+    if (job.userId === userId && job.status === "pending") count++;
+  }
+  return count;
+}
+
 // Cleanup jobs older than 30 minutes to prevent memory growth
 setInterval(() => {
   const cutoff = Date.now() - 15 * 60 * 1000;
@@ -30,51 +47,18 @@ setInterval(() => {
 }, 60 * 1000);
 
 export async function registerRoutes(app: Express): Promise<Server> {
-  app.post("/api/auth/register", async (req, res, next) => {
-    try {
-      const { email, password, firstName, lastName } = req.body;
-      if (!email || !password || !firstName) {
-        return res
-          .status(400)
-          .json({ message: "Email, password, and first name are required." });
-      }
-
-      const existingUser = await storage.getUserByEmail(email.toLowerCase());
-      if (existingUser) {
-        return res
-          .status(400)
-          .json({ message: "An account with this email already exists." });
-      }
-
-      const hashedPassword = await bcrypt.hash(password, 10);
-
-      const user = await storage.upsertUser({
-        email: email.toLowerCase(),
-        hashedPassword,
-        firstName,
-        lastName,
-      });
-
-      req.login(user, (err) => {
-        if (err) {
-          return next(err);
-        }
-        const { hashedPassword, ...userWithoutPassword } = user;
-        res.json(userWithoutPassword);
-      });
-    } catch (error) {
-      console.error("Error in /api/auth/register:", error);
-      next(error);
-    }
-  });
-
-  app.post(
-    "/api/auth/login",
-    passport.authenticate("local"),
-    (req: any, res) => {
-      res.json(req.user);
-    }
-  );
+  // Password signup and login were removed from the app in April 2026, when
+  // sign-in moved to GradPlacifyr, but the endpoints stayed live. They let
+  // anyone create an account for any email without proving they own it, and
+  // the SSO handler below then reused that account for the real student.
+  // They stay closed until AIMCQTest has its own verified signup.
+  const closedAuthRoute = (_req: Request, res: Response) => {
+    res.status(410).json({
+      message: "Password sign-in is no longer available. Sign in with GradPlacifyr.",
+    });
+  };
+  app.post("/api/auth/register", closedAuthRoute);
+  app.post("/api/auth/login", closedAuthRoute);
 
   // SSO endpoint: validates a one-time ticket issued by GradPlacifyr.
   // The frontend calls this after the user lands on /sso?ticket=...
@@ -196,11 +180,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   const userId = req.user.id;
 
   const schema = z.object({
-    company: z.string().optional(),
-    subject: z.string().min(1),
+    company: z.string().trim().max(GENERATION_FIELD_LIMITS.company).optional(),
+    subject: z.string().trim().min(1).max(GENERATION_FIELD_LIMITS.subject),
     difficulty: z.enum(["easy", "medium", "hard"]),
-    numberOfQuestions: z.number().min(5).max(50),
-    context: z.string().optional(),
+    numberOfQuestions: z.number().int().min(5).max(50),
+    context: z.string().trim().max(GENERATION_FIELD_LIMITS.context).optional(),
   });
 
   const validation = schema.safeParse(req.body);
@@ -208,6 +192,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return res.status(400).json({ message: "Invalid input" });
   }
   const data = validation.data;
+
+  // Every generation spends LLM budget, so each user gets a few per window,
+  // one at a time, and a daily cap counted from the database.
+  let createdLastDay: number;
+  try {
+    createdLastDay = await storage.countTestsCreatedSince(
+      userId,
+      new Date(Date.now() - 24 * 60 * 60 * 1000),
+    );
+  } catch (err) {
+    console.error("countTestsCreatedSince error:", err);
+    return res.status(500).json({ message: "Failed to start test generation" });
+  }
+  const decision = generationLimiter.tryStart(
+    userId,
+    runningJobsFor(userId),
+    createdLastDay,
+  );
+  if (!decision.allowed) {
+    res.set("Retry-After", String(decision.retryAfterSeconds));
+    return res.status(429).json({ message: decision.reason });
+  }
 
   // Create a job and return its ID immediately. Generation runs in background.
   const jobId = randomUUID();
@@ -329,10 +335,12 @@ app.get("/api/tests", isAuthenticated, async (req: any, res) => {
 
         const questions = await storage.getQuestionsByTestId(test.id);
 
+        // The test page never needs the key. Answers and explanations are
+        // served only by /results, after the attempt is submitted.
         res.json({
           attemptId: attempt.id,
           testTitle: test.title,
-          questions,
+          questions: questions.map(toPublicQuestion),
           startedAt: attempt.startedAt,
         });
       } catch (error) {
@@ -476,6 +484,11 @@ app.get("/api/tests", isAuthenticated, async (req: any, res) => {
         const test = await storage.getTest(testId);
         if (!test) {
           return res.status(404).json({ message: "Test not found" });
+        }
+        // Only the student who generated a test may start a new attempt on it.
+        // Without this, anyone holding a test id could open it with its answers.
+        if (test.userId !== userId) {
+          return res.status(403).json({ message: "Forbidden" });
         }
 
         const attempt = await storage.createTestAttempt({

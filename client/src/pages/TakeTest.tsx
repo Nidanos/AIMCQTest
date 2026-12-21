@@ -26,7 +26,8 @@ import remarkGfm from "remark-gfm";
 type TestData = {
   attemptId: string;
   testTitle: string;
-  questions: Question[];
+  // The server leaves out correctAnswer and reasoning until the test is submitted.
+  questions: Omit<Question, "correctAnswer" | "reasoning">[];
   startedAt: string;
 };
 
