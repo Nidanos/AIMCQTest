@@ -85,7 +85,7 @@ export default function GenerateTest() {
         variant: "destructive",
       });
       setTimeout(() => {
-        window.location.href = "/api/login";
+        window.location.href = import.meta.env.VITE_GRADPLACIFYR_LOGIN_URL;
       }, 500);
       return;
     }
@@ -134,7 +134,7 @@ export default function GenerateTest() {
           variant: "destructive",
         });
         setTimeout(() => {
-          window.location.href = "/api/login";
+          window.location.href = import.meta.env.VITE_GRADPLACIFYR_LOGIN_URL;
         }, 500);
         return;
       }
@@ -222,7 +222,7 @@ export default function GenerateTest() {
           variant: "destructive",
         });
         setTimeout(() => {
-          window.location.href = "/api/login";
+          window.location.href = import.meta.env.VITE_GRADPLACIFYR_LOGIN_URL;
         }, 500);
         return;
       }
@@ -508,7 +508,10 @@ export default function GenerateTest() {
                         />
                       </FormControl>
                       <FormDescription className="flex justify-between">
-                        <span>Any specific topics or requirements for your test</span>
+                        <span>
+                          Any specific topics or requirements for your test. This is sent to an AI
+                          service, so leave out personal details.
+                        </span>
                         <span className="text-xs">{charCount}/500</span>
                       </FormDescription>
                       <FormMessage />
