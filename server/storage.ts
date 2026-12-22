@@ -18,7 +18,7 @@ import {
   type AttemptWithDetails,
 } from "@shared/schema";
 import { db } from "./db";
-import { eq, desc, and, gte, count } from "drizzle-orm";
+import { eq, desc, and, gte, count, isNull } from "drizzle-orm";
 
 export interface IStorage {
   // User operations
@@ -40,15 +40,15 @@ export interface IStorage {
   // Test attempt operations
   createTestAttempt(attempt: InsertTestAttempt): Promise<TestAttempt>;
   getTestAttempt(id: string): Promise<TestAttempt | undefined>;
-  updateTestAttempt(
+  completeAttempt(
     id: string,
-    data: Partial<TestAttempt>
-  ): Promise<TestAttempt>;
+    result: Partial<TestAttempt>,
+    answers: InsertUserAnswer[]
+  ): Promise<boolean>;
   getUserAttempts(userId: string): Promise<(TestAttempt & { test: Test })[]>;
   getAttemptWithDetails(id: string): Promise<AttemptWithDetails | undefined>;
 
   // User answer operations
-  createUserAnswers(answers: InsertUserAnswer[]): Promise<UserAnswer[]>;
   getUserAnswersByAttempt(attemptId: string): Promise<UserAnswer[]>;
 }
 
@@ -158,16 +158,22 @@ export class DatabaseStorage implements IStorage {
     return attempt;
   }
 
-  async updateTestAttempt(
+  /** Saves the result and answers once; false if the attempt was already submitted. */
+  async completeAttempt(
     id: string,
-    data: Partial<TestAttempt>
-  ): Promise<TestAttempt> {
-    const [attempt] = await db
-      .update(testAttempts)
-      .set(data)
-      .where(eq(testAttempts.id, id))
-      .returning();
-    return attempt;
+    result: Partial<TestAttempt>,
+    answers: InsertUserAnswer[]
+  ): Promise<boolean> {
+    return db.transaction(async (tx) => {
+      const updated = await tx
+        .update(testAttempts)
+        .set(result)
+        .where(and(eq(testAttempts.id, id), isNull(testAttempts.completedAt)))
+        .returning({ id: testAttempts.id });
+      if (updated.length === 0) return false;
+      if (answers.length > 0) await tx.insert(userAnswers).values(answers);
+      return true;
+    });
   }
 
   async getUserAttempts(
@@ -227,13 +233,6 @@ export class DatabaseStorage implements IStorage {
   }
 
   // User answer operations
-  async createUserAnswers(
-    answersData: InsertUserAnswer[]
-  ): Promise<UserAnswer[]> {
-    if (answersData.length === 0) return [];
-    return await db.insert(userAnswers).values(answersData).returning();
-  }
-
   async getUserAnswersByAttempt(attemptId: string): Promise<UserAnswer[]> {
     return await db
       .select()

@@ -12,6 +12,9 @@ import Results from "@/pages/Results";
 import NotFound from "@/pages/not-found";
 import SSOCallback from "@/pages/SSOCallback";
 
+// One notice covers both apps, so its text lives in a single place
+const PRIVACY_URL = "https://gradplacifyr.nidanos.com/privacy";
+
 /** Hard-redirects the browser to GradPlacifyr's login page. */
 function GradPlacifyrRedirect() {
   useEffect(() => {
@@ -73,6 +76,12 @@ function App() {
       <TooltipProvider>
         <Toaster />
         <Router />
+        <footer className="border-t py-4 text-center text-sm text-muted-foreground">
+          AIMCQTest by Nidanos ·{" "}
+          <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer" className="underline">
+            Privacy notice
+          </a>
+        </footer>
       </TooltipProvider>
     </QueryClientProvider>
   );

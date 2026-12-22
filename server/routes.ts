@@ -7,6 +7,7 @@ import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { isAuthenticated } from "./auth"; // Our new middleware
 import { randomUUID } from "crypto";
+import { gradeAnswers } from "./grading";
 import {
   toPublicQuestion,
   GenerationLimiter,
@@ -377,24 +378,7 @@ app.get("/api/tests", isAuthenticated, async (req: any, res) => {
         }
 
         const questions = await storage.getQuestionsByTestId(attempt.testId);
-        const questionMap = new Map(questions.map((q) => [q.id, q]));
-
-        let correctCount = 0;
-        const userAnswersData = answers.map((answer) => {
-          const question = questionMap.get(answer.questionId);
-          const isCorrect =
-            question && answer.selectedAnswer === question.correctAnswer;
-          if (isCorrect) correctCount++;
-
-          return {
-            attemptId,
-            questionId: answer.questionId,
-            selectedAnswer: answer.selectedAnswer,
-            isCorrect: isCorrect || false,
-          };
-        });
-
-        await storage.createUserAnswers(userAnswersData); // This uses the variable defined above
+        const { correctCount, graded } = gradeAnswers(questions, answers);
 
         const percentage = Math.round((correctCount / questions.length) * 100);
         const grade =
@@ -414,13 +398,15 @@ app.get("/api/tests", isAuthenticated, async (req: any, res) => {
             ? "D"
             : "F";
 
-        await storage.updateTestAttempt(attemptId, {
-          completedAt: new Date(),
-          score: correctCount,
-          percentage,
-          grade,
-          timeTaken,
-        });
+        // Results show the answer key, so only the first submission counts.
+        const saved = await storage.completeAttempt(
+          attemptId,
+          { completedAt: new Date(), score: correctCount, percentage, grade, timeTaken },
+          graded.map((answer) => ({ attemptId, ...answer })),
+        );
+        if (!saved) {
+          return res.status(409).json({ message: "This test was already submitted." });
+        }
 
         res.json({
           message: "Test submitted successfully",

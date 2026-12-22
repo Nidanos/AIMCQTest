@@ -48,7 +48,7 @@ export default function TakeTest({ params }: { params: { attemptId: string } }) 
         variant: "destructive",
       });
       setTimeout(() => {
-        window.location.href = "/api/login";
+        window.location.href = import.meta.env.VITE_GRADPLACIFYR_LOGIN_URL;
       }, 500);
       return;
     }
@@ -100,7 +100,7 @@ export default function TakeTest({ params }: { params: { attemptId: string } }) 
           variant: "destructive",
         });
         setTimeout(() => {
-          window.location.href = "/api/login";
+          window.location.href = import.meta.env.VITE_GRADPLACIFYR_LOGIN_URL;
         }, 500);
         return;
       }

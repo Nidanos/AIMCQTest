@@ -25,7 +25,7 @@ export default function Dashboard() {
         variant: "destructive",
       });
       setTimeout(() => {
-        window.location.href = "/api/login";
+        window.location.href = import.meta.env.VITE_GRADPLACIFYR_LOGIN_URL;
       }, 500);
       return;
     }
