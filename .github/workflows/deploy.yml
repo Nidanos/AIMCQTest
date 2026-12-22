@@ -1,5 +1,5 @@
 # Tests every pull request. On main it also deploys to Cloud Run.
-# Database changes are not automatic: apply them on Neon first.
+# Database changes are not automatic: run `npm run db:migrate` against Neon first (see MIGRATIONS.md).
 name: Deploy
 
 on:
@@ -19,6 +19,20 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # A throwaway database for this run only. Nothing here can reach Neon.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: aq_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/aq_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -27,6 +41,26 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
+      - name: Build the database from the migrations alone
+        run: npm run db:migrate
+      - name: Check the migrations match shared/schema.ts
+        run: |
+          npm run db:generate
+          if [ -n "$(git status --porcelain migrations)" ]; then
+            git status --porcelain migrations
+            echo "::error::shared/schema.ts changed without a migration. Run: npm run db:generate -- --name <change>"
+            exit 1
+          fi
+      - name: Check the Neon baseline script still matches the baseline migration
+        run: |
+          hash=$(sha256sum migrations/0000_baseline.sql | cut -d' ' -f1)
+          when=$(node -p "require('./migrations/meta/_journal.json').entries[0].when")
+          grep -q "'$hash', $when" script/mark-baseline-applied.sql \
+            || { echo "::error::migrations/0000_baseline.sql changed. Never edit an applied migration; add a new one."; exit 1; }
+      - name: Database tests
+        env:
+          TEST_DATABASE_URL: postgresql://ci:ci@localhost:5432/aq_test
+        run: npm run test:db
       - run: npm run build
 
   deploy:
