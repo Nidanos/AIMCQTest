@@ -18,7 +18,7 @@ import {
   type AttemptWithDetails,
 } from "@shared/schema";
 import { db } from "./db";
-import { eq, desc, and } from "drizzle-orm";
+import { eq, desc, and, gte, count } from "drizzle-orm";
 
 export interface IStorage {
   // User operations
@@ -31,6 +31,7 @@ export interface IStorage {
   getTest(id: string): Promise<Test | undefined>;
   getTestWithQuestions(id: string): Promise<TestWithQuestions | undefined>;
   getUserTests(userId: string): Promise<Test[]>;
+  countTestsCreatedSince(userId: string, since: Date): Promise<number>;
 
   // Question operations
   createQuestions(questions: InsertQuestion[]): Promise<Question[]>;
@@ -114,6 +115,14 @@ export class DatabaseStorage implements IStorage {
       .from(tests)
       .where(eq(tests.userId, userId))
       .orderBy(desc(tests.createdAt));
+  }
+
+  async countTestsCreatedSince(userId: string, since: Date): Promise<number> {
+    const [row] = await db
+      .select({ value: count() })
+      .from(tests)
+      .where(and(eq(tests.userId, userId), gte(tests.createdAt, since)));
+    return Number(row?.value ?? 0);
   }
 
   // Question operations

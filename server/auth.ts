@@ -1,8 +1,6 @@
 import passport from "passport";
-import { Strategy as LocalStrategy } from "passport-local";
 import session from "express-session";
 import connectPg from "connect-pg-simple";
-import bcrypt from "bcryptjs";
 import { storage } from "./storage";
 import type { User } from "@shared/schema";
 
@@ -24,40 +22,14 @@ export const sessionMiddleware = session({
     maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
-    sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
+    // The page and the API share one origin, so the cookie never needs to
+    // travel on cross-site requests. "lax" keeps it off cross-site form posts.
+    sameSite: "lax",
   },
 });
 
-// 3. Configure Passport Local Strategy (Email/Password)
-passport.use(
-  new LocalStrategy(
-    { usernameField: "email" },
-    async (email, password, done) => {
-      try {
-        const user = await storage.getUserByEmail(email.toLowerCase());
-        if (!user) {
-          return done(null, false, { message: "Incorrect email." });
-        }
-
-        if (!user.hashedPassword) {
-          // This user might exist but hasn't set a password
-          return done(null, false, { message: "Account setup incomplete." });
-        }
-
-        const isMatch = await bcrypt.compare(password, user.hashedPassword);
-        if (!isMatch) {
-          return done(null, false, { message: "Incorrect password." });
-        }
-
-        // Exclude password from the user object
-        const { hashedPassword, ...userWithoutPassword } = user;
-        return done(null, userWithoutPassword);
-      } catch (err) {
-        return done(err);
-      }
-    }
-  )
-);
+// 3. Password login was removed (see routes.ts). Sessions are created only
+// by the GradPlacifyr SSO handler.
 
 // 4. Serialize/Deserialize User for Sessions
 // This tells Passport how to store the user in the session

@@ -3,11 +3,30 @@ import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
 import passport from "passport";
 import { sessionMiddleware } from "./auth";
+import { isCrossSiteRequest, parseOriginList } from "./security";
 
 const app = express();
-app.set("trust proxy", 1);
-
 app.set("trust proxy", 1); // Trust first proxy
+
+const allowedOrigins = parseOriginList(process.env.ALLOWED_ORIGINS);
+
+// Refuse state-changing API calls that come from another site (CSRF).
+// The app's own pages call the API from the same origin.
+app.use("/api", (req, res, next) => {
+  const host = req.get("x-forwarded-host") ?? req.get("host");
+  const blocked = isCrossSiteRequest({
+    method: req.method,
+    secFetchSite: req.get("sec-fetch-site"),
+    origin: req.get("origin"),
+    selfOrigin: host ? `${req.protocol}://${host}` : undefined,
+    allowedOrigins,
+  });
+  if (blocked) {
+    return res.status(403).json({ message: "Cross-site request refused" });
+  }
+  next();
+});
+
 app.use(sessionMiddleware);
 app.use(passport.initialize());
 app.use(passport.session());
@@ -24,7 +43,8 @@ app.use(
     },
   })
 );
-app.use(express.urlencoded({ extended: false }));
+// No urlencoded parser: the API takes JSON only, so a plain HTML form on
+// another site cannot fill in a request body.
 
 app.use((req: any, res, next) => {
   const start = Date.now();
