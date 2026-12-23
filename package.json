@@ -9,6 +9,9 @@
     "start": "NODE_ENV=production node dist/index.js",
     "check": "tsc",
     "test": "node --experimental-strip-types --no-warnings --test server/__tests__/*.test.ts",
+    "test:db": "node --import tsx --test server/__tests__/db/*.test.ts",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push"
   },
   "dependencies": {

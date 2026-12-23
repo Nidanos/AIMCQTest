@@ -7,7 +7,8 @@ import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { isAuthenticated } from "./auth"; // Our new middleware
 import { randomUUID } from "crypto";
-import { gradeAnswers } from "./grading";
+import { scoreAttempt } from "./grading";
+import { exchangeSsoTicket } from "./sso";
 import {
   toPublicQuestion,
   GenerationLimiter,
@@ -65,60 +66,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // The frontend calls this after the user lands on /sso?ticket=...
   app.post("/api/auth/sso", async (req, res, next) => {
     try {
-      const { ticket } = req.body;
-      if (!ticket || typeof ticket !== "string") {
-        return res.status(400).json({ message: "Ticket is required." });
-      }
-
-      const verifyUrl = process.env.GRADPLACIFYR_VERIFY_URL!;
-      const apiKey = process.env.GRADPLACIFYR_INTERNAL_API_KEY!;
-
-      // Server-to-server call: ask GradPlacifyr whether the ticket is valid.
-      const gpResponse = await fetch(verifyUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Internal-Api-Key": apiKey,
-        },
-        body: JSON.stringify({ ticket }),
+      // Ask GradPlacifyr whether the ticket is valid (server to server), then
+      // find or create the local account for the email it vouches for.
+      const result = await exchangeSsoTicket(req.body?.ticket, {
+        verifyUrl: process.env.GRADPLACIFYR_VERIFY_URL!,
+        apiKey: process.env.GRADPLACIFYR_INTERNAL_API_KEY!,
+        fetch,
+        findUserByEmail: (email) => storage.getUserByEmail(email),
+        createUser: async ({ email, firstName, lastName }) =>
+          storage.upsertUser({
+            email,
+            // SSO users never type this password; it exists only to satisfy the schema.
+            hashedPassword: await bcrypt.hash(crypto.randomBytes(32).toString("hex"), 10),
+            firstName,
+            lastName,
+          }),
       });
-
-      if (!gpResponse.ok) {
-        return res.status(401).json({ message: "Invalid or expired SSO ticket." });
+      if (!result.ok) {
+        return res.status(result.status).json({ message: result.message });
       }
-
-      const gpData = await gpResponse.json() as {
-        success: boolean;
-        user?: {
-          email?: string;
-          firstName?: string;
-          lastName?: string;
-        };
-      };
-
-      if (!gpData.success || !gpData.user?.email) {
-        return res.status(401).json({ message: "Invalid or expired SSO ticket." });
-      }
-
-      const email = gpData.user.email.toLowerCase();
-
-      // Look up the user in our local database; silently create one if absent.
-      let user = await storage.getUserByEmail(email);
-
-      if (!user) {
-        // SSO users never type this password — it exists only to satisfy the schema.
-        const randomHashedPassword = await bcrypt.hash(
-          crypto.randomBytes(32).toString("hex"),
-          10
-        );
-
-        user = await storage.upsertUser({
-          email,
-          hashedPassword: randomHashedPassword,
-          firstName: gpData.user.firstName || null,
-          lastName: gpData.user.lastName || null,
-        });
-      }
+      const user = result.user;
 
       // Establish a local session (strip the hashed password before storing).
       const { hashedPassword, ...userWithoutPassword } = user;
@@ -378,25 +345,7 @@ app.get("/api/tests", isAuthenticated, async (req: any, res) => {
         }
 
         const questions = await storage.getQuestionsByTestId(attempt.testId);
-        const { correctCount, graded } = gradeAnswers(questions, answers);
-
-        const percentage = Math.round((correctCount / questions.length) * 100);
-        const grade =
-          percentage >= 90
-            ? "A+"
-            : percentage >= 85
-            ? "A"
-            : percentage >= 80
-            ? "B+"
-            : percentage >= 75
-            ? "B"
-            : percentage >= 70
-            ? "C+"
-            : percentage >= 65
-            ? "C"
-            : percentage >= 60
-            ? "D"
-            : "F";
+        const { correctCount, graded, percentage, grade } = scoreAttempt(questions, answers);
 
         // Results show the answer key, so only the first submission counts.
         const saved = await storage.completeAttempt(
