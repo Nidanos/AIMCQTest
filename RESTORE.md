@@ -106,11 +106,19 @@ Keep the old database until you're sure nothing else is needed from it.
 
 ## 6. Clean up
 
-The decrypted file holds student data, and the key opens every backup. Remove your local copies:
+The decrypted file holds student data, so remove it:
 
 ```bash
-rm aq.dump /path/to/age-key.txt
+rm aq.dump
 unset NEW_URL OLD_URL
+```
+
+Your local copy of the age key opens every backup, so it shouldn't stay on a laptop. Before you delete it,
+open the password manager and check that the key there is the same one. If this file were the only copy,
+deleting it would make every backup unreadable for good. Once you've checked:
+
+```bash
+rm /path/to/age-key.txt
 ```
 
 ## Drill log
