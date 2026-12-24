@@ -54,8 +54,9 @@ so the migrations would stop describing production.
 
 ## Tests
 
-- `npm test` runs the unit tests (grading, SSO ticket exchange, security helpers). No database.
-- `npm run test:db` runs the database tests (saving a submitted test exactly once):
+- `npm test` runs the unit tests (grading, the checks on AI replies, SSO ticket exchange, security helpers). No database.
+- `npx tsx --env-file .env script/try-ai.ts` prints questions, marks and an interview question from the real AI service.
+- `npm run test:db` runs the database tests (submitting once, marking, interviews):
 
   ```
   createdb aq_test

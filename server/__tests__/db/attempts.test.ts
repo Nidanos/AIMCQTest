@@ -19,7 +19,7 @@ if (TEST_DB) {
   process.env.DATABASE_URL = TEST_DB;
 }
 
-describe("completeAttempt", { skip }, () => {
+describe("saving attempts and interviews", { skip }, () => {
   let storage: typeof import("../../storage").storage;
   let pool: typeof import("../../db").pool;
   let attemptId: string;
@@ -104,5 +104,45 @@ describe("completeAttempt", { skip }, () => {
     ]);
     assert.deepEqual(results.filter(Boolean).length, 1);
     assert.equal(await answerCount(), 2);
+  });
+
+  test("written marks are saved, and the final result is set only once", async () => {
+    const waiting = submission(0);
+    const result = { ...waiting.result, score: null, percentage: null, grade: null };
+    await storage.completeAttempt(attemptId, result, waiting.answers.map((a) => ({ ...a, isCorrect: null, answerText: "text" })));
+    const answers = await storage.getUserAnswersByAttempt(attemptId);
+    assert.ok(answers.every((a) => a.marksAwarded === null));
+
+    await storage.saveMarks([{ id: answers[0].id, marksAwarded: 1, feedback: "Right idea." }]);
+    const [marked, unmarked] = answers.map((a) => a.id);
+    const after = new Map((await storage.getUserAnswersByAttempt(attemptId)).map((a) => [a.id, a]));
+    assert.deepEqual([after.get(marked)?.marksAwarded, after.get(marked)?.feedback], [1, "Right idea."]);
+    assert.equal(after.get(unmarked)?.marksAwarded, null);
+
+    await storage.finishMarking(attemptId, { score: 1, percentage: 50, grade: "F" });
+    await storage.finishMarking(attemptId, { score: 2, percentage: 100, grade: "A+" });
+    assert.equal((await storage.getTestAttempt(attemptId))?.percentage, 50);
+  });
+
+  test("a new paper is told what the student was already asked, on that subject only", async () => {
+    const userId = (await storage.getTestAttempt(attemptId))!.userId;
+    assert.deepEqual(await storage.getRecentQuestionTexts(userId, "DSA"), ["Q2", "Q1"]);
+    assert.deepEqual(await storage.getRecentQuestionTexts(userId, "Networking"), []);
+  });
+
+  test("an interview keeps its first answer and goes when the account goes", async () => {
+    const { interviewStore } = await import("../../interviewStore");
+    const userId = (await storage.getTestAttempt(attemptId))!.userId;
+    const id = await interviewStore.create({ userId, role: "Tester", round: "hr", difficulty: "easy" }, "Hello?");
+    const [turn] = (await interviewStore.get(id))!.turns;
+    await interviewStore.saveAnswer(turn.id, "first");
+    await interviewStore.saveAnswer(turn.id, "second");
+    await interviewStore.addTurn(id, 2, "Next?");
+    await assert.rejects(interviewStore.addTurn(id, 2, "Twice?"));
+    assert.deepEqual((await interviewStore.get(id))!.turns.map((t) => [t.question, t.answer]), [["Hello?", "first"], ["Next?", null]]);
+    assert.equal(await interviewStore.countSince(userId, new Date(0)), 1);
+
+    await pool.query("DELETE FROM users WHERE id = $1", [userId]);
+    assert.equal(await interviewStore.get(id), undefined);
   });
 });

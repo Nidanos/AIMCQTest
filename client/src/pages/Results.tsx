@@ -7,10 +7,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
-import { Brain, ArrowLeft, Award, CheckCircle2, XCircle, Share2, RotateCcw, Home } from "lucide-react";
+import { Award, Brain, CheckCircle2, XCircle, Share2, RotateCcw, Home, PencilLine } from "lucide-react";
 import { Link, useLocation } from "wouter";
+import { MARKING_POINTS, QUESTION_TYPES, SECTIONS } from "@shared/exam";
 import type { AttemptWithDetails } from "@shared/schema";
-import { apiRequest } from "@/lib/queryClient";
+import { AiKeyForm, needsKey } from "@/components/AiKey";
+import { PageHeader } from "@/components/PageHeader";
+import { apiRequest, queryClient, retryWhenBusy } from "@/lib/queryClient";
 import { Plus } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -34,10 +37,25 @@ export default function Results({ params }: { params: { attemptId: string } }) {
     }
   }, [isAuthenticated, authLoading, toast]);
 
+  const queryKey = ["/api/attempts", params.attemptId, "results"];
   const { data: result, isLoading } = useQuery<AttemptWithDetails>({
-    queryKey: ["/api/attempts", params.attemptId, "results"],
+    queryKey,
     enabled: isAuthenticated,
   });
+
+  // One request marks a few written answers, so keep asking until every answer has its marks
+  const marking = useMutation({
+    ...retryWhenBusy,
+    mutationFn: async () => { await apiRequest("POST", `/api/attempts/${params.attemptId}/mark`); },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey });
+      queryClient.invalidateQueries({ queryKey: ["/api/attempts"], exact: true });
+    },
+  });
+  const awaitingMarks = !!result?.completedAt && result.percentage === null;
+  useEffect(() => {
+    if (awaitingMarks && !marking.isPending && !marking.isError) marking.mutate();
+  }, [awaitingMarks, marking.isPending, marking.isError]);
 
   const reattemptMutation = useMutation({
   mutationFn: async () => {
@@ -103,30 +121,48 @@ const handleReattempt = () => {
     return "Keep learning! Practice makes perfect!";
   };
 
-  const correctAnswers = result.userAnswers.filter((a) => a.isCorrect).length;
-  const totalQuestions = result.userAnswers.length;
+  if (awaitingMarks) {
+    const written = result.userAnswers.filter((a) => a.question.type !== "mcq");
+    const done = written.filter((a) => a.marksAwarded !== null).length;
+    return (
+      <div className="min-h-screen bg-background">
+        <PageHeader />
+        <main className="container mx-auto max-w-3xl px-6 py-12">
+          <Card>
+            <CardHeader>
+              <CardTitle>{marking.isError ? "Marking stopped" : "Marking your written answers"}</CardTitle>
+              <CardDescription>{result.test.title}</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <Progress value={(done / written.length) * 100} className="h-2" />
+              <p className="text-sm text-muted-foreground" role="status">
+                {done} of {written.length} marked. {marking.isError ? marking.error.message : "Your paper is submitted, so you can come back to this later."}
+              </p>
+              {needsKey(marking.error) ? (
+                <AiKeyForm onSaved={() => marking.mutate()} />
+              ) : (
+                marking.isError && <Button onClick={() => marking.mutate()} data-testid="button-retry-marking">Continue marking</Button>
+              )}
+            </CardContent>
+          </Card>
+        </main>
+      </div>
+    );
+  }
+
+  const objective = result.userAnswers.filter((a) => a.question.type === "mcq");
+  const correctAnswers = objective.filter((a) => a.isCorrect).length;
+  // Tests taken before papers had marks count 1 for each right answer
+  const marksOf = (a: AttemptWithDetails["userAnswers"][number]) => a.marksAwarded ?? (a.isCorrect ? a.question.marks : 0);
+  const sum = (values: number[]) => values.reduce((total, v) => total + v, 0);
+  const totalMarks = sum(result.userAnswers.map((a) => a.question.marks));
+  const sections = QUESTION_TYPES.map((type) => ({ type, answers: result.userAnswers.filter((a) => a.question.type === type) }))
+    .filter((s) => s.answers.length > 0);
   const percentage = result.percentage || 0;
 
   return (
     <div className="min-h-screen bg-background">
-      {/* Header */}
-      <header className="sticky top-0 z-50 w-full border-b bg-background/95 backdrop-blur">
-        <div className="container mx-auto flex h-16 items-center justify-between px-6">
-          <div className="flex items-center gap-4">
-            <Link href="/">
-              <Button variant="ghost" size="icon" data-testid="button-back">
-                <ArrowLeft className="h-5 w-5" />
-              </Button>
-            </Link>
-            <div className="flex items-center gap-2">
-              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary">
-                <Brain className="h-5 w-5 text-primary-foreground" />
-              </div>
-              <span className="text-xl font-bold">TestAI</span>
-            </div>
-          </div>
-        </div>
-      </header>
+      <PageHeader />
 
       <div className="container mx-auto px-6 py-8 max-w-5xl">
         {/* Results Summary */}
@@ -148,7 +184,7 @@ const handleReattempt = () => {
                   {percentage}%
                 </div>
                 <p className="text-xl text-muted-foreground">
-                  {correctAnswers} out of {totalQuestions} correct
+                  {result.score} out of {totalMarks} marks
                 </p>
               </div>
               <Badge className={`text-2xl px-6 py-2 ${getGradeColor(result.grade || "F")}`} data-testid="badge-grade">
@@ -160,7 +196,7 @@ const handleReattempt = () => {
             {/* Progress Bar */}
             <div className="space-y-2">
               <div className="flex justify-between text-sm text-muted-foreground">
-                <span>Accuracy</span>
+                <span>Marks</span>
                 <span>{percentage}%</span>
               </div>
               <Progress value={percentage} className="h-3" />
@@ -170,11 +206,11 @@ const handleReattempt = () => {
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 pt-4">
               <div className="text-center p-4 rounded-lg bg-muted/50">
                 <div className="text-2xl font-bold text-primary">{correctAnswers}</div>
-                <div className="text-sm text-muted-foreground">Correct</div>
+                <div className="text-sm text-muted-foreground">Objective right</div>
               </div>
               <div className="text-center p-4 rounded-lg bg-muted/50">
-                <div className="text-2xl font-bold text-destructive">{totalQuestions - correctAnswers}</div>
-                <div className="text-sm text-muted-foreground">Incorrect</div>
+                <div className="text-2xl font-bold text-destructive">{objective.length - correctAnswers}</div>
+                <div className="text-sm text-muted-foreground">Objective wrong or blank</div>
               </div>
               <div className="text-center p-4 rounded-lg bg-muted/50">
                 <div className="text-2xl font-bold">{Math.floor((result.timeTaken || 0) / 60)}</div>
@@ -185,6 +221,23 @@ const handleReattempt = () => {
                 <div className="text-sm text-muted-foreground">Level</div>
               </div>
             </div>
+
+            {sections.length > 1 && (
+              <ul className="space-y-3">
+                {sections.map(({ type, answers }) => {
+                  const got = sum(answers.map(marksOf)), outOf = sum(answers.map((a) => a.question.marks));
+                  return (
+                    <li key={type} className="space-y-1" data-testid={`section-${type}`}>
+                      <div className="flex justify-between text-sm">
+                        <span>{SECTIONS[type].title}</span>
+                        <span>{got} / {outOf}</span>
+                      </div>
+                      <Progress value={(got / outOf) * 100} className="h-2" />
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
 
             {/* Action Buttons */}
             <div className="flex flex-col sm:flex-row gap-3 pt-4">
@@ -222,29 +275,33 @@ const handleReattempt = () => {
           <CardHeader>
             <CardTitle className="text-2xl">Detailed Breakdown</CardTitle>
             <CardDescription>
-              Review each question with correct answers and AI-generated explanations
+              Questions, answers and marks come from an AI and can be wrong. Check anything that looks off in your textbook.
             </CardDescription>
           </CardHeader>
           <CardContent>
             <Accordion type="single" collapsible className="w-full">
               {result.userAnswers.map((answer, index) => {
                 const question = answer.question;
-                const isCorrect = answer.isCorrect;
+                const isWritten = question.type !== "mcq";
+                const marks = marksOf(answer);
+                const isCorrect = marks === question.marks;
                 return (
                   <AccordionItem key={answer.id} value={answer.id}>
                     <AccordionTrigger className="hover:no-underline" data-testid={`accordion-question-${index}`}>
                       <div className="flex items-center gap-3 text-left flex-1">
                         <div className={`flex h-8 w-8 items-center justify-center rounded-full ${
-                          isCorrect ? "bg-green-500/10" : "bg-red-500/10"
+                          isCorrect ? "bg-green-500/10" : marks > 0 ? "bg-yellow-500/10" : "bg-red-500/10"
                         }`}>
                           {isCorrect ? (
                             <CheckCircle2 className="h-5 w-5 text-green-600 dark:text-green-400" />
+                          ) : marks > 0 ? (
+                            <PencilLine className="h-5 w-5 text-yellow-700 dark:text-yellow-400" />
                           ) : (
                             <XCircle className="h-5 w-5 text-red-600 dark:text-red-400" />
                           )}
                         </div>
                         <div className="flex-1">
-                          <div className="font-medium">Question {index + 1}</div>
+                          <div className="font-medium">Question {index + 1} · {marks} / {question.marks}</div>
                           <div className="text-sm text-muted-foreground line-clamp-1">
                             <ReactMarkdown remarkPlugins={[remarkGfm]}>
                               {question.questionText}
@@ -265,8 +322,27 @@ const handleReattempt = () => {
                           </div>
                         </div>
 
+                        {isWritten && (
+                          <>
+                            <div>
+                              <h4 className="font-semibold mb-2">Your answer:</h4>
+                              <p className="whitespace-pre-wrap break-words rounded-lg border p-4 text-sm">{answer.answerText ?? "Not answered."}</p>
+                            </div>
+                            <div data-testid={`feedback-${index}`}>
+                              <h4 className="font-semibold mb-2">Examiner's feedback:</h4>
+                              <p className="leading-relaxed">{answer.feedback}</p>
+                            </div>
+                            <div>
+                              <h4 className="font-semibold mb-2">What earns marks ({question.marks / MARKING_POINTS} each):</h4>
+                              <ul className="list-disc space-y-1 pl-5 text-sm">
+                                {question.markingPoints?.map((point) => <li key={point}>{point}</li>)}
+                              </ul>
+                            </div>
+                          </>
+                        )}
+
                         {/* Options */}
-                        <div className="space-y-2">
+                        {!isWritten && <div className="space-y-2">
                           <h4 className="font-semibold">Options:</h4>
                           {question.options.map((option, optIdx) => {
                             const isUserAnswer = answer.selectedAnswer === optIdx;
@@ -307,17 +383,17 @@ const handleReattempt = () => {
                               </div>
                             );
                           })}
-                        </div>
+                        </div>}
 
                         {/* AI Reasoning */}
                         <div className="rounded-lg bg-muted/50 p-4">
                           <h4 className="font-semibold mb-2 flex items-center gap-2">
                             <Brain className="h-4 w-4 text-primary" />
-                            AI Explanation:
+                            {isWritten ? "Model answer:" : "AI Explanation:"}
                           </h4>
-                          <p className="text-sm leading-relaxed text-muted-foreground">
-                            {question.reasoning}
-                          </p>
+                          <div className="prose prose-sm max-w-none text-muted-foreground dark:prose-invert">
+                            <ReactMarkdown remarkPlugins={[remarkGfm]}>{question.reasoning}</ReactMarkdown>
+                          </div>
                         </div>
                       </div>
                     </AccordionContent>

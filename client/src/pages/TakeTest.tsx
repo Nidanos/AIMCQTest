@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { useToast } from "@/hooks/use-toast";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -15,10 +15,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Brain, Clock, ChevronLeft, ChevronRight, Save, CheckCircle2 } from "lucide-react";
+import { Textarea } from "@/components/ui/textarea";
+import { Brain, Clock, ChevronLeft, ChevronRight, Flag, LogOut, CheckCircle2 } from "lucide-react";
 import { useLocation } from "wouter";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { isUnauthorizedError } from "@/lib/authUtils";
+import { QUESTION_TYPES, SECTIONS } from "@shared/exam";
 import type { Question } from "@shared/schema";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -26,19 +28,48 @@ import remarkGfm from "remark-gfm";
 type TestData = {
   attemptId: string;
   testTitle: string;
-  // The server leaves out correctAnswer and reasoning until the test is submitted.
-  questions: Omit<Question, "correctAnswer" | "reasoning">[];
-  startedAt: string;
+  // The server leaves these out until the test is submitted.
+  questions: Omit<Question, "correctAnswer" | "reasoning" | "markingPoints">[];
+  completed: boolean;
+  secondsElapsed: number;
+  secondsLeft: number | null; // null when the test has no time limit
 };
+
+/** An option index for objective questions, text for written ones. */
+type Answers = Record<string, number | string>;
+
+const isAnswered = (answer: number | string | undefined) => typeof answer === "number" || !!answer?.trim();
+
+/** Answers are kept on this device until the paper is submitted, so a reload or a crash loses nothing. */
+function useSavedAnswers(attemptId: string) {
+  const key = `answers:${attemptId}`;
+  const [answers, setAnswers] = useState<Answers>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(key) ?? "{}");
+    } catch {
+      return {};
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(key, JSON.stringify(answers));
+    } catch (err) {
+      console.warn("Answers can't be kept on this device:", err);
+    }
+  }, [key, answers]);
+  const forget = useCallback(() => localStorage.removeItem(key), [key]);
+  return { answers, setAnswers, forget };
+}
 
 export default function TakeTest({ params }: { params: { attemptId: string } }) {
   const { toast } = useToast();
   const { isAuthenticated, isLoading: authLoading } = useAuth();
   const [, navigate] = useLocation();
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
-  const [answers, setAnswers] = useState<Record<string, number | null>>({});
+  const { answers, setAnswers, forget } = useSavedAnswers(params.attemptId);
+  const [flagged, setFlagged] = useState<Record<string, boolean>>({});
   const [showSubmitDialog, setShowSubmitDialog] = useState(false);
-  const [elapsedTime, setElapsedTime] = useState(0);
+  const [now, setNow] = useState(Date.now);
 
   useEffect(() => {
     if (!authLoading && !isAuthenticated) {
@@ -54,41 +85,37 @@ export default function TakeTest({ params }: { params: { attemptId: string } }) 
     }
   }, [isAuthenticated, authLoading, toast]);
 
-  const { data: testData, isLoading } = useQuery<TestData>({
+  const { data: testData, dataUpdatedAt, isLoading } = useQuery<TestData>({
     queryKey: ["/api/attempts", params.attemptId],
     enabled: isAuthenticated,
   });
 
-  // Timer
   useEffect(() => {
-    if (!testData) return;
-    
-    const interval = setInterval(() => {
-      setElapsedTime((prev) => prev + 1);
-    }, 1000);
-
+    const interval = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(interval);
-  }, [testData]);
+  }, []);
+
+  const sinceLoaded = Math.max(0, Math.floor((now - dataUpdatedAt) / 1000));
+  const secondsLeft = testData && testData.secondsLeft !== null ? Math.max(0, testData.secondsLeft - sinceLoaded) : null;
+  const timeUp = secondsLeft === 0;
 
   const submitMutation = useMutation({
     mutationFn: async () => {
-      const formattedAnswers = Object.entries(answers).map(([questionId, answer]) => ({
-        questionId,
-        selectedAnswer: answer,
-      }));
-      
       return await apiRequest("POST", `/api/attempts/${params.attemptId}/submit`, {
-        answers: formattedAnswers,
-        timeTaken: elapsedTime,
+        answers: Object.entries(answers).map(([questionId, answer]) => ({
+          questionId,
+          ...(typeof answer === "number" ? { selectedAnswer: answer } : { answerText: answer }),
+        })),
       });
     },
     onSuccess: () => {
+      forget();
       // The dashboard caches its lists forever (staleTime: Infinity), so tell it this attempt changed
       queryClient.invalidateQueries({ queryKey: ["/api/attempts"] });
       queryClient.invalidateQueries({ queryKey: ["/api/tests"] });
       toast({
         title: "Test Submitted!",
-        description: "Your answers have been evaluated. Viewing results...",
+        description: "Opening your results...",
       });
       navigate(`/results/${params.attemptId}`);
     },
@@ -112,7 +139,16 @@ export default function TakeTest({ params }: { params: { attemptId: string } }) 
     },
   });
 
-  if (authLoading || isLoading || !testData) {
+  // A real exam ends by itself. If this fails (no network), the answers stay here and the button retries.
+  useEffect(() => {
+    if (timeUp && !testData?.completed && submitMutation.isIdle) submitMutation.mutate();
+  }, [timeUp, testData?.completed, submitMutation.isIdle]);
+
+  useEffect(() => {
+    if (testData?.completed) navigate(`/results/${params.attemptId}`, { replace: true });
+  }, [testData?.completed]);
+
+  if (authLoading || isLoading || !testData || testData.completed) {
     return (
       <div className="flex h-screen items-center justify-center">
         <div className="text-center space-y-4">
@@ -127,7 +163,7 @@ export default function TakeTest({ params }: { params: { attemptId: string } }) 
 
   const currentQuestion = testData.questions[currentQuestionIndex];
   const totalQuestions = testData.questions.length;
-  const answeredCount = Object.values(answers).filter((a) => a !== null).length;
+  const answeredCount = testData.questions.filter((q) => isAnswered(answers[q.id])).length;
   const progress = (answeredCount / totalQuestions) * 100;
 
   const formatTime = (seconds: number) => {
@@ -136,11 +172,14 @@ export default function TakeTest({ params }: { params: { attemptId: string } }) 
     return `${mins}:${secs.toString().padStart(2, "0")}`;
   };
 
-  const handleAnswerSelect = (answerIndex: number) => {
-    setAnswers((prev) => ({
-      ...prev,
-      [currentQuestion.id]: answerIndex,
-    }));
+  const section = SECTIONS[currentQuestion.type];
+  const sections = QUESTION_TYPES.filter((type) => testData.questions.some((q) => q.type === type));
+  const sectionName = (type: Question["type"]) =>
+    `${sections.length > 1 ? `Section ${String.fromCharCode(65 + sections.indexOf(type))}: ` : ""}${SECTIONS[type].title}`;
+  const locked = timeUp || submitMutation.isPending;
+
+  const setAnswer = (answer: number | string) => {
+    if (!locked) setAnswers((prev) => ({ ...prev, [currentQuestion.id]: answer }));
   };
 
   const handleNext = () => {
@@ -180,22 +219,27 @@ export default function TakeTest({ params }: { params: { attemptId: string } }) 
               <div>
                 <h1 className="font-bold" data-testid="text-test-title">{testData.testTitle}</h1>
                 <p className="text-sm text-muted-foreground">
-                  Question {currentQuestionIndex + 1} of {totalQuestions}
+                  {sectionName(currentQuestion.type)} · Question {currentQuestionIndex + 1} of {totalQuestions}
                 </p>
               </div>
             </div>
             <div className="flex items-center gap-6">
               <div className="flex items-center gap-2" data-testid="text-timer">
                 <Clock className="h-5 w-5 text-muted-foreground" />
-                <span className="font-mono text-lg font-semibold">{formatTime(elapsedTime)}</span>
+                <span
+                  className={`font-mono text-lg font-semibold ${secondsLeft !== null && secondsLeft < 300 ? "text-destructive" : ""}`}
+                  aria-label={secondsLeft === null ? "Time taken" : "Time left"}
+                >
+                  {formatTime(secondsLeft ?? testData.secondsElapsed + sinceLoaded)}
+                </span>
               </div>
               <Button
                 variant="outline"
                 onClick={() => navigate("/")}
                 data-testid="button-save-exit"
               >
-                <Save className="mr-2 h-4 w-4" />
-                Save & Exit
+                <LogOut className="mr-2 h-4 w-4" />
+                Leave
               </Button>
             </div>
           </div>
@@ -209,6 +253,13 @@ export default function TakeTest({ params }: { params: { attemptId: string } }) 
       </header>
 
       <div className="container mx-auto px-6 py-8 max-w-4xl">
+        {timeUp && (
+          <div role="alert" className="mb-6 flex items-center justify-between gap-4 rounded-lg border border-destructive p-4">
+            <span>{submitMutation.isError ? "Time is up, but your paper couldn't be sent. Your answers are safe on this device." : "Time is up. Submitting your paper..."}</span>
+            {submitMutation.isError && <Button onClick={() => submitMutation.mutate()}>Submit again</Button>}
+          </div>
+        )}
+
         {/* Question Card */}
         <Card className="mb-6">
           <CardContent className="p-8">
@@ -218,17 +269,47 @@ export default function TakeTest({ params }: { params: { attemptId: string } }) 
                   {currentQuestionIndex + 1}
                 </div>
                 <span className="text-sm font-medium text-muted-foreground">
-                  Question {currentQuestionIndex + 1}
+                  {currentQuestion.marks} {currentQuestion.marks === 1 ? "mark" : "marks"} · {section.hint}
                 </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="ml-auto"
+                  aria-pressed={!!flagged[currentQuestion.id]}
+                  onClick={() => setFlagged((prev) => ({ ...prev, [currentQuestion.id]: !prev[currentQuestion.id] }))}
+                  data-testid="button-flag"
+                >
+                  <Flag className={`mr-2 h-4 w-4 ${flagged[currentQuestion.id] ? "fill-current" : ""}`} />
+                  {flagged[currentQuestion.id] ? "Marked for review" : "Mark for review"}
+                </Button>
               </div>
-              <p className="text-lg leading-relaxed" data-testid={`text-question-${currentQuestion.id}`}>
+              <div className="text-lg leading-relaxed" data-testid={`text-question-${currentQuestion.id}`}>
                <div className="prose prose-sm max-w-none dark:prose-invert">
                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
                    {currentQuestion.questionText}
                  </ReactMarkdown>
                </div>
-              </p>
+              </div>
             </div>
+
+            {currentQuestion.type !== "mcq" && (
+              <div className="space-y-2">
+                <Textarea
+                  key={currentQuestion.id}
+                  aria-label="Your answer"
+                  value={String(answers[currentQuestion.id] ?? "")}
+                  onChange={(e) => setAnswer(e.target.value)}
+                  readOnly={locked}
+                  maxLength={section.maxAnswer}
+                  spellCheck={currentQuestion.type !== "problem"}
+                  className={`min-h-[280px] ${currentQuestion.type === "problem" ? "font-mono text-sm" : "text-base"}`}
+                  data-testid="textarea-answer"
+                />
+                <p className="text-right text-xs text-muted-foreground">
+                  {String(answers[currentQuestion.id] ?? "").split(/\s+/).filter(Boolean).length} words
+                </p>
+              </div>
+            )}
 
             <div className="space-y-3">
               {currentQuestion.options.map((option, index) => {
@@ -236,7 +317,8 @@ export default function TakeTest({ params }: { params: { attemptId: string } }) 
                 return (
                   <button
                     key={index}
-                    onClick={() => handleAnswerSelect(index)}
+                    onClick={() => setAnswer(index)}
+                    aria-pressed={isSelected}
                     className={`w-full text-left rounded-lg border-2 p-4 transition-all hover-elevate active-elevate-2 ${
                       isSelected
                         ? "border-primary bg-primary/5"
@@ -304,28 +386,37 @@ export default function TakeTest({ params }: { params: { attemptId: string } }) 
         <Card className="mt-8">
           <CardContent className="p-6">
             <h3 className="font-semibold mb-4">Question Navigator</h3>
-            <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
-              {testData.questions.map((q, idx) => {
-                const isAnswered = answers[q.id] !== null && answers[q.id] !== undefined;
-                const isCurrent = idx === currentQuestionIndex;
-                return (
-                  <button
-                    key={q.id}
-                    onClick={() => setCurrentQuestionIndex(idx)}
-                    className={`h-10 rounded-lg border-2 font-medium transition-all hover-elevate ${
-                      isCurrent
-                        ? "border-primary bg-primary text-primary-foreground"
-                        : isAnswered
-                        ? "border-primary/50 bg-primary/10"
-                        : "border-border"
-                    }`}
-                    data-testid={`button-nav-${idx}`}
-                  >
-                    {idx + 1}
-                  </button>
-                );
-              })}
-            </div>
+            {sections.map((type) => (
+              <div key={type} className="mb-4">
+                {sections.length > 1 && <p className="mb-2 text-sm text-muted-foreground">{sectionName(type)}</p>}
+                <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
+                  {testData.questions.map((q, idx) => q.type === type && (
+                    <button
+                      key={q.id}
+                      onClick={() => setCurrentQuestionIndex(idx)}
+                      aria-label={`Question ${idx + 1}${isAnswered(answers[q.id]) ? ", answered" : ""}${flagged[q.id] ? ", marked for review" : ""}`}
+                      aria-current={idx === currentQuestionIndex}
+                      className={`relative h-10 rounded-lg border-2 font-medium transition-all hover-elevate ${
+                        idx === currentQuestionIndex
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : isAnswered(answers[q.id])
+                          ? "border-primary/50 bg-primary/10"
+                          : "border-border"
+                      }`}
+                      data-testid={`button-nav-${idx}`}
+                    >
+                      {idx + 1}
+                      {flagged[q.id] && <Flag className="absolute right-1 top-1 h-3 w-3 fill-current" />}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+            {!isLastQuestion && (
+              <Button variant="outline" onClick={handleSubmit} disabled={submitMutation.isPending} data-testid="button-submit-early">
+                Submit paper
+              </Button>
+            )}
           </CardContent>
         </Card>
       </div>

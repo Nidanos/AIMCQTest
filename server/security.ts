@@ -5,13 +5,13 @@
 // Answer key: a running test must never carry the answers.
 // ---------------------------------------------------------------------------
 
-type WithAnswerKey = { correctAnswer: unknown; reasoning: unknown };
+type AnswerKey = "correctAnswer" | "reasoning" | "markingPoints";
 
-/** Removes the answer and its explanation from a question before it is sent. */
-export function toPublicQuestion<Q extends WithAnswerKey>(
+/** Removes the answer, its explanation and the marking points from a question before it is sent. */
+export function toPublicQuestion<Q extends Record<AnswerKey, unknown>>(
   question: Q,
-): Omit<Q, "correctAnswer" | "reasoning"> {
-  const { correctAnswer: _answer, reasoning: _reasoning, ...rest } = question;
+): Omit<Q, AnswerKey> {
+  const { correctAnswer: _answer, reasoning: _reasoning, markingPoints: _points, ...rest } = question;
   return rest;
 }
 

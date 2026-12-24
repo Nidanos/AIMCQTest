@@ -1,13 +1,18 @@
 import type { Express, Request, Response } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
-import { generateMCQTest, generateMCQTestBatched, type MCQQuestion } from "./openai";
 import { z } from "zod";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
+import { aiFor, registerAiKeyRoutes } from "./aiKeys";
 import { isAuthenticated } from "./auth"; // Our new middleware
-import { randomUUID } from "crypto";
-import { scoreAttempt } from "./grading";
+import { PAPER_FORMATS, paperPlan, SECTIONS } from "@shared/exam";
+import { finalResult, gradeAnswers, secondsTaken } from "./grading";
+import { handle, HttpError, ownedBy } from "./handle";
+import { registerInterviewRoutes } from "./interviewRoutes";
+import { firstGroup, markAnswers } from "./marking";
+import { countRunning, once } from "./once";
+import { writeNextQuestions } from "./papers";
 import { exchangeSsoTicket } from "./sso";
 import {
   toPublicQuestion,
@@ -16,37 +21,32 @@ import {
   GENERATION_FIELD_LIMITS,
 } from "./security";
 
-type JobStatus = "pending" | "completed" | "failed";
-interface GenerationJob {
-  status: JobStatus;
-  userId: string;
-  progress: { current: number; total: number };
-  result?: { testId: string; attemptId: string };
-  error?: string;
-  createdAt: number;
-}
-
-const generationJobs = new Map<string, GenerationJob>();
-
 const generationLimits = generationLimitsFromEnv(process.env);
 const generationLimiter = new GenerationLimiter(generationLimits);
 setInterval(() => generationLimiter.sweep(), 5 * 60 * 1000);
 
-function runningJobsFor(userId: string): number {
-  let count = 0;
-  for (const job of generationJobs.values()) {
-    if (job.userId === userId && job.status === "pending") count++;
-  }
-  return count;
-}
+const newTest = z
+  .object({
+    company: z.string().trim().max(GENERATION_FIELD_LIMITS.company).optional(),
+    subject: z.string().trim().min(1).max(GENERATION_FIELD_LIMITS.subject),
+    difficulty: z.enum(["easy", "medium", "hard"]),
+    format: z.enum(PAPER_FORMATS).default("objective"),
+    numberOfQuestions: z.number().int().min(5).max(50).optional(), // objective tests only
+    context: z.string().trim().max(GENERATION_FIELD_LIMITS.context).optional(),
+  })
+  .refine((t) => t.format !== "objective" || t.numberOfQuestions !== undefined);
 
-// Cleanup jobs older than 30 minutes to prevent memory growth
-setInterval(() => {
-  const cutoff = Date.now() - 15 * 60 * 1000;
-  for (const [id, job] of generationJobs.entries()) {
-    if (job.createdAt < cutoff) generationJobs.delete(id);
-  }
-}, 60 * 1000);
+const submission = z.object({
+  answers: z
+    .array(
+      z.object({
+        questionId: z.string(),
+        selectedAnswer: z.number().int().min(0).max(3).nullish(),
+        answerText: z.string().max(SECTIONS.problem.maxAnswer).nullish(),
+      }),
+    )
+    .max(100),
+});
 
 export async function registerRoutes(app: Express): Promise<Server> {
   // Password signup and login were removed from the app in April 2026, when
@@ -144,129 +144,52 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/tests/generate", isAuthenticated, async (req: any, res) => {
-  const userId = req.user.id;
+  // Saves the plan of a paper. Its questions are written by /build, a few at a time.
+  app.post("/api/tests/generate", isAuthenticated, handle(async (req, user) => {
+    const data = newTest.parse(req.body);
+    await aiFor(user.id); // no key, no paper
 
-  const schema = z.object({
-    company: z.string().trim().max(GENERATION_FIELD_LIMITS.company).optional(),
-    subject: z.string().trim().min(1).max(GENERATION_FIELD_LIMITS.subject),
-    difficulty: z.enum(["easy", "medium", "hard"]),
-    numberOfQuestions: z.number().int().min(5).max(50),
-    context: z.string().trim().max(GENERATION_FIELD_LIMITS.context).optional(),
-  });
-
-  const validation = schema.safeParse(req.body);
-  if (!validation.success) {
-    return res.status(400).json({ message: "Invalid input" });
-  }
-  const data = validation.data;
-
-  // Every generation spends LLM budget, so each user gets a few per window,
-  // one at a time, and a daily cap counted from the database.
-  let createdLastDay: number;
-  try {
-    createdLastDay = await storage.countTestsCreatedSince(
-      userId,
-      new Date(Date.now() - 24 * 60 * 60 * 1000),
+    // Every paper spends LLM budget, so each user gets a few per window,
+    // one at a time, and a daily cap counted from the database.
+    const decision = generationLimiter.tryStart(
+      user.id,
+      countRunning(`build:${user.id}:`),
+      await storage.countTestsCreatedSince(user.id, new Date(Date.now() - 24 * 60 * 60 * 1000)),
     );
-  } catch (err) {
-    console.error("countTestsCreatedSince error:", err);
-    return res.status(500).json({ message: "Failed to start test generation" });
-  }
-  const decision = generationLimiter.tryStart(
-    userId,
-    runningJobsFor(userId),
-    createdLastDay,
-  );
-  if (!decision.allowed) {
-    res.set("Retry-After", String(decision.retryAfterSeconds));
-    return res.status(429).json({ message: decision.reason });
-  }
+    if (!decision.allowed) throw new HttpError(429, decision.reason);
 
-  // Create a job and return its ID immediately. Generation runs in background.
-  const jobId = randomUUID();
-  generationJobs.set(jobId, {
-    status: "pending",
-    userId,
-    progress: { current: 0, total: data.numberOfQuestions },
-    createdAt: Date.now(),
-  });
+    const plan = paperPlan(data.format, data.numberOfQuestions);
+    const kind = data.format === "objective" ? data.difficulty : `${data.difficulty} ${data.format} paper`;
+    const test = await storage.createTest({
+      userId: user.id,
+      title: `${data.subject} - ${kind}${data.company ? ` (${data.company})` : ""}`,
+      company: data.company,
+      subject: data.subject,
+      difficulty: data.difficulty,
+      context: data.context,
+      format: data.format,
+      totalQuestions: plan.totalQuestions,
+      durationMinutes: plan.minutes,
+    });
+    return { testId: test.id };
+  }));
 
-  res.json({ jobId, status: "pending" });
+  app.get("/api/tests/:testId", isAuthenticated, handle(async (req, user) => {
+    const test = ownedBy(await storage.getTest(req.params.testId), user.id, "Test");
+    return { ...test, questionsReady: (await storage.getQuestionsByTestId(test.id)).length };
+  }));
 
-  // Fire-and-forget background work. We're past the HTTP cycle now —
-  // Cloudflare's 100s limit is no longer relevant.
-  (async () => {
-    try {
-      const generatedQuestions = await generateMCQTestBatched(
-        data,
-        (count) => {
-          const job = generationJobs.get(jobId);
-          if (job) job.progress.current = count;
-        },
-      );
-
-      const test = await storage.createTest({
-        userId,
-        title: `${data.subject} - ${data.difficulty} ${
-          data.company ? `(${data.company})` : ""
-        }`,
-        company: data.company,
-        subject: data.subject,
-        difficulty: data.difficulty,
-        context: data.context,
-        totalQuestions: generatedQuestions.length,
-      });
-
-      const questionsData = generatedQuestions.map((q: MCQQuestion) => ({
-        testId: test.id,
-        questionNumber: q.questionNumber,
-        questionText: q.questionText,
-        options: [...q.options],
-        correctAnswer: q.correctAnswer,
-        reasoning: q.reasoning,
-      }));
-      await storage.createQuestions(questionsData);
-
-      const attempt = await storage.createTestAttempt({
-        userId,
-        testId: test.id,
-      });
-
-      const job = generationJobs.get(jobId);
-      if (job) {
-        job.status = "completed";
-        job.result = { testId: test.id, attemptId: attempt.id };
-        job.progress.current = generatedQuestions.length;
-      }
-    } catch (error: any) {
-      console.error("Background generation error:", error);
-      const job = generationJobs.get(jobId);
-      if (job) {
-        job.status = "failed";
-        job.error = "Failed to generate test";
-      }
-    }
-  })();
-});
-
-// Poll for job status
-app.get("/api/tests/generate/:jobId", isAuthenticated, (req: any, res) => {
-  const job = generationJobs.get(req.params.jobId);
-  if (!job) {
-    return res.status(404).json({ message: "Job not found or expired" });
-  }
-  if (job.userId !== req.user.id) {
-    return res.status(403).json({ message: "Forbidden" });
-  }
-
-  res.json({
-    status: job.status,
-    progress: job.progress,
-    ...(job.status === "completed" && { result: job.result }),
-    ...(job.status === "failed" && { message: job.error }),
-  });
-});
+  // Writes the next few questions inside this request and saves them. The page calls it until the
+  // paper is complete, so a reload or a failed call carries on from what is already saved.
+  app.post("/api/tests/:testId/build", isAuthenticated, handle((req, user) =>
+    once(`build:${user.id}:${req.params.testId}`, async () => {
+      const test = ownedBy(await storage.getTest(req.params.testId), user.id, "Test");
+      const existing = await storage.getQuestionsByTestId(test.id);
+      const written = await writeNextQuestions(await aiFor(user.id), test, existing, await storage.getRecentQuestionTexts(user.id, test.subject));
+      await storage.createQuestions(written.map((q) => ({ ...q, testId: test.id })));
+      return { ...test, questionsReady: existing.length + written.length };
+    }),
+  ));
 
 // Returns every test this user has ever generated, attempted or not.
 // Dashboard joins this against /api/attempts to show full history.
@@ -302,6 +225,7 @@ app.get("/api/tests", isAuthenticated, async (req: any, res) => {
         }
 
         const questions = await storage.getQuestionsByTestId(test.id);
+        const elapsed = secondsTaken(attempt.startedAt ?? new Date(), test.durationMinutes);
 
         // The test page never needs the key. Answers and explanations are
         // served only by /results, after the attempt is submitted.
@@ -309,7 +233,10 @@ app.get("/api/tests", isAuthenticated, async (req: any, res) => {
           attemptId: attempt.id,
           testTitle: test.title,
           questions: questions.map(toPublicQuestion),
-          startedAt: attempt.startedAt,
+          completed: attempt.completedAt !== null,
+          // Seconds, not a clock time, so a wrong clock on the student's device doesn't matter
+          secondsElapsed: elapsed,
+          secondsLeft: test.durationMinutes === null ? null : test.durationMinutes * 60 - elapsed,
         });
       } catch (error) {
         console.error("Error fetching test attempt:", error);
@@ -318,60 +245,49 @@ app.get("/api/tests", isAuthenticated, async (req: any, res) => {
     }
   );
 
-  app.post(
-    "/api/attempts/:attemptId/submit",
-    isAuthenticated,
-    async (req: any, res) => {
-      try {
-        const userId = req.user.id;
-        const { attemptId } = req.params;
-        const schema = z.object({
-          answers: z.array(
-            z.object({
-              questionId: z.string(),
-              selectedAnswer: z.number().min(0).max(3).nullable(),
-            })
-          ),
-          timeTaken: z.number(),
-        });
-        const { answers, timeTaken } = schema.parse(req.body);
+  app.post("/api/attempts/:attemptId/submit", isAuthenticated, handle(async (req, user) => {
+    const { answers } = submission.parse(req.body);
+    const attempt = ownedBy(await storage.getTestAttempt(req.params.attemptId), user.id, "Test attempt");
+    const test = ownedBy(await storage.getTest(attempt.testId), user.id, "Test");
+    const questions = await storage.getQuestionsByTestId(test.id);
+    const graded = gradeAnswers(questions, answers);
+    const result = finalResult(questions, graded);
 
-        const attempt = await storage.getTestAttempt(attemptId);
-        if (!attempt) {
-          return res.status(404).json({ message: "Test attempt not found" });
-        }
-        if (attempt.userId !== userId) {
-          return res.status(403).json({ message: "Forbidden" });
-        }
+    // Results show the answer key, so only the first submission counts.
+    const saved = await storage.completeAttempt(
+      attempt.id,
+      {
+        completedAt: new Date(),
+        timeTaken: secondsTaken(attempt.startedAt ?? new Date(), test.durationMinutes),
+        ...result,
+      },
+      graded.map((answer) => ({ attemptId: attempt.id, ...answer })),
+    );
+    if (!saved) throw new HttpError(409, "This test was already submitted.");
+    return { message: "Test submitted successfully", marked: result !== null, ...result };
+  }));
 
-        const questions = await storage.getQuestionsByTestId(attempt.testId);
-        const { correctCount, graded, percentage, grade } = scoreAttempt(questions, answers);
+  // Marks the next few written answers and saves the marks. The results page calls it until none
+  // are left, so nothing is lost or marked twice if a call fails.
+  app.post("/api/attempts/:attemptId/mark", isAuthenticated, handle((req, user) =>
+    once(`mark:${req.params.attemptId}`, async () => {
+      const attempt = ownedBy(await storage.getAttemptWithDetails(req.params.attemptId), user.id, "Test attempt");
+      if (!attempt.completedAt) throw new HttpError(409, "Submit the test first.");
+      if (attempt.percentage !== null) return { remaining: 0 };
 
-        // Results show the answer key, so only the first submission counts.
-        const saved = await storage.completeAttempt(
-          attemptId,
-          { completedAt: new Date(), score: correctCount, percentage, grade, timeTaken },
-          graded.map((answer) => ({ attemptId, ...answer })),
-        );
-        if (!saved) {
-          return res.status(409).json({ message: "This test was already submitted." });
-        }
+      const unmarked = attempt.userAnswers.filter((a) => a.marksAwarded === null);
+      const marks = unmarked.length > 0 ? await markAnswers(await aiFor(user.id), firstGroup(unmarked)) : [];
+      await storage.saveMarks(marks);
 
-        res.json({
-          message: "Test submitted successfully",
-          score: correctCount,
-          percentage,
-          grade,
-        });
-      } catch (error: any) {
-        // This is the typo fix
-        console.error("Error submitting test:", error);
-        res
-          .status(500)
-          .json({ message: error.message || "Failed to submit test" });
-      }
-    }
-  );
+      const marksById = new Map(marks.map((m) => [m.id, m.marksAwarded]));
+      const result = finalResult(
+        attempt.userAnswers.map((a) => a.question),
+        attempt.userAnswers.map((a) => ({ marksAwarded: marksById.get(a.id) ?? a.marksAwarded })),
+      );
+      if (result) await storage.finishMarking(attempt.id, result);
+      return { remaining: unmarked.length - marks.length };
+    }),
+  ));
 
   app.get("/api/attempts", isAuthenticated, async (req: any, res) => {
     try {
@@ -408,41 +324,18 @@ app.get("/api/tests", isAuthenticated, async (req: any, res) => {
     }
   );
 
-  app.post(
-    "/api/tests/:testId/reattempt",
-    isAuthenticated,
-    async (req: any, res) => {
-      try {
-        const userId = req.user.id;
-        const { testId } = req.params;
+  // Starts the clock on a new attempt. Only the student who made a test may take it:
+  // otherwise anyone holding a test id could open it with its answers.
+  app.post("/api/tests/:testId/reattempt", isAuthenticated, handle(async (req, user) => {
+    const test = ownedBy(await storage.getTest(req.params.testId), user.id, "Test");
+    const ready = (await storage.getQuestionsByTestId(test.id)).length;
+    if (ready < test.totalQuestions) throw new HttpError(409, "This paper isn't ready yet.");
+    const attempt = await storage.createTestAttempt({ userId: user.id, testId: test.id, startedAt: new Date() });
+    return { attemptId: attempt.id, message: "New attempt created successfully" };
+  }));
 
-        const test = await storage.getTest(testId);
-        if (!test) {
-          return res.status(404).json({ message: "Test not found" });
-        }
-        // Only the student who generated a test may start a new attempt on it.
-        // Without this, anyone holding a test id could open it with its answers.
-        if (test.userId !== userId) {
-          return res.status(403).json({ message: "Forbidden" });
-        }
-
-        const attempt = await storage.createTestAttempt({
-          userId,
-          testId: test.id,
-        });
-
-        res.json({
-          attemptId: attempt.id,
-          message: "New attempt created successfully",
-        });
-      } catch (error: any) {
-        console.error("Error creating re-attempt:", error);
-        res
-          .status(500)
-          .json({ message: error.message || "Failed to create re-attempt" });
-      }
-    }
-  );
+  registerAiKeyRoutes(app);
+  registerInterviewRoutes(app);
 
   const httpServer = createServer(app);
   return httpServer;

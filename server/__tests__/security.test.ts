@@ -10,19 +10,21 @@ import {
   DEFAULT_GENERATION_LIMITS,
 } from "../security.ts";
 
-test("toPublicQuestion drops the answer and the explanation", () => {
+test("toPublicQuestion drops the answer, the explanation and the marking points", () => {
   const q = {
     id: "q1",
     questionText: "2 + 2?",
     options: ["3", "4", "5", "6"],
     correctAnswer: 1,
     reasoning: "Because.",
+    markingPoints: ["Says four"],
   };
   const pub = toPublicQuestion(q);
   assert.deepEqual(pub, { id: "q1", questionText: "2 + 2?", options: ["3", "4", "5", "6"] });
   assert.equal("correctAnswer" in pub, false);
   assert.equal("reasoning" in pub, false);
   assert.equal(JSON.stringify(pub).includes("Because"), false);
+  assert.equal(JSON.stringify(pub).includes("Says four"), false);
 });
 
 const self = "https://aimcqtest.nidanos.com";

@@ -2,10 +2,29 @@ import { QueryClient, QueryFunction } from "@tanstack/react-query";
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || "";
 
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+/** For work done in saved steps: when the AI service is busy, wait and ask again instead of stopping. */
+export const retryWhenBusy = {
+  retry: (failures: number, err: Error) => err instanceof ApiError && err.status === 429 && failures < 5,
+  retryDelay: 20_000,
+};
+
 async function throwIfResNotOk(res: Response) {
   if (!res.ok) {
     const text = (await res.text()) || res.statusText;
-    throw new Error(`${res.status}: ${text}`);
+    let message = text;
+    try {
+      message = JSON.parse(text)?.message ?? text;
+    } catch {
+      // Not JSON (a proxy or gateway page): show the text as it is
+    }
+    // isUnauthorizedError() looks for the 401 prefix; everything else is shown to the student
+    throw new ApiError(res.status === 401 ? `401: ${message}` : message, res.status);
   }
 }
 
@@ -16,8 +35,8 @@ export async function apiRequest(
 ): Promise<Response> {
   const res = await fetch(`${API_BASE_URL}${url}`, {
     method,
-    headers: data ? { "Content-Type": "application/json" } : {},
-    body: data ? JSON.stringify(data) : undefined,
+    headers: data ? { "Content-Type": data instanceof Blob ? data.type : "application/json" } : {},
+    body: data instanceof Blob ? data : data ? JSON.stringify(data) : undefined,
     credentials: "include",
   });
 
