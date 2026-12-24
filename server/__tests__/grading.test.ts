@@ -1,7 +1,7 @@
 // Run with: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { finalResult, gradeAnswers, letterGrade, marksForPoints, secondsTaken, type Answer } from "../grading.ts";
+import { finalResult, gradeAnswers, letterGrade, marksForPoints, secondsTaken, sectionClock, type Answer } from "../grading.ts";
 
 const mcq = (id: string, correctAnswer: number) => ({ id, type: "mcq" as const, marks: 1, correctAnswer });
 const written = (id: string, marks: number) => ({ id, type: "short" as const, marks, correctAnswer: null });
@@ -114,4 +114,15 @@ test("time taken stops at the paper's limit", () => {
   assert.equal(secondsTaken(start, 60, after(500)), 3600);
   assert.equal(secondsTaken(start, null, after(5000)), 3 * 3600);
   assert.equal(secondsTaken(start, 60, after(-1)), 0);
+});
+
+test("each section has its own clock, and breaks between them don't count", () => {
+  const sections = [{ minutes: 25 }, { minutes: 25 }, { minutes: 25 }];
+  const min = (n: number) => n * 60_000;
+  assert.deepEqual(sectionClock(sections, [0], min(10)), { index: 0, secondsLeft: 900, secondsElapsed: 600 });
+  assert.deepEqual(sectionClock(sections, [0], min(90)), { index: 0, secondsLeft: 0, secondsElapsed: 1500 });
+  // finished the first early after 15 minutes, straight into the second
+  assert.deepEqual(sectionClock(sections, [0, min(15)], min(20)), { index: 1, secondsLeft: 1200, secondsElapsed: 1200 });
+  // an hour's break before the second
+  assert.deepEqual(sectionClock(sections, [0, min(85)], min(90)), { index: 1, secondsLeft: 1200, secondsElapsed: 1800 });
 });

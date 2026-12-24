@@ -16,23 +16,22 @@ import { Brain, ArrowLeft, Loader2, Sparkles } from "lucide-react";
 import { Link, useLocation } from "wouter";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { isUnauthorizedError } from "@/lib/authUtils";
-import { PAPER_FORMATS, paperPlan, type PaperFormat } from "@shared/exam";
+import { COMPANY_PATTERNS, OFFERED_FORMATS, paperPlan } from "@shared/exam";
 
 const formSchema = z.object({
-  company: z.string().optional(),
-  subject: z.string().min(1, "Subject is required"),
+  subject: z.string(),
   difficulty: z.enum(["easy", "medium", "hard"]),
-  format: z.enum(PAPER_FORMATS),
+  format: z.enum(OFFERED_FORMATS),
   numberOfQuestions: z.coerce.number().min(5, "Minimum 5 questions").max(50, "Maximum 50 questions"),
   context: z.string().optional(),
-});
+}).refine((t) => t.format !== "objective" || t.subject, { path: ["subject"], message: "Subject is required" });
 
 type FormData = z.infer<typeof formSchema>;
 
-const FORMAT_TEXT: Record<PaperFormat, { label: string; description: string }> = {
-  objective: { label: "Objective test", description: "Multiple choice only, 1 minute per question" },
-  half: { label: "Half paper", description: "Objective, short, long and problem solving" },
-  full: { label: "Full paper", description: "The same sections at full exam length" },
+const FORMAT_TEXT: Record<(typeof OFFERED_FORMATS)[number], { label: string; description: string }> = {
+  "tcs-nqt": { label: COMPANY_PATTERNS["tcs-nqt"].label, description: "Numerical, verbal and reasoning, each with its own clock" },
+  accenture: { label: COMPANY_PATTERNS.accenture.label, description: "MS Office, pseudocode, networking, security and cloud" },
+  objective: { label: "Practice by subject", description: "Multiple choice on one subject, 1 minute per question" },
 };
 
 export default function GenerateTest() {
@@ -58,10 +57,9 @@ export default function GenerateTest() {
   const form = useForm<FormData>({
     resolver: zodResolver(formSchema),
     defaultValues: {
-      company: "",
       subject: "",
       difficulty: "medium",
-      format: "half",
+      format: "tcs-nqt",
       numberOfQuestions: 10,
       context: "",
     },
@@ -133,7 +131,7 @@ export default function GenerateTest() {
         <div className="mb-8 space-y-2">
           <h1 className="text-4xl font-bold">Generate Your Test</h1>
           <p className="text-xl text-muted-foreground">
-            Customize your AI-powered practice test with specific requirements
+            Practise in the style of a company's test, or on one subject
           </p>
         </div>
 
@@ -144,7 +142,7 @@ export default function GenerateTest() {
               Test Configuration
             </CardTitle>
             <CardDescription>
-              Choose a paper. It is set, timed and marked like a real placement test.
+              Company tests are practice in the same shape as the real one, with new questions. We are not affiliated with these companies.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -158,7 +156,7 @@ export default function GenerateTest() {
                       <FormLabel>Paper *</FormLabel>
                       <FormControl>
                         <RadioGroup onValueChange={field.onChange} value={field.value} disabled={isBusy} className="grid gap-4 sm:grid-cols-3">
-                          {PAPER_FORMATS.map((value) => {
+                          {OFFERED_FORMATS.map((value) => {
                             const plan = paperPlan(value);
                             return (
                               <label
@@ -171,7 +169,7 @@ export default function GenerateTest() {
                                 </span>
                                 <span className="text-sm text-muted-foreground">{FORMAT_TEXT[value].description}</span>
                                 {value !== "objective" && (
-                                  <span className="text-sm">{plan.totalMarks} marks, {plan.minutes} minutes</span>
+                                  <span className="text-sm">{plan.totalQuestions} questions, {plan.minutes} minutes</span>
                                 )}
                               </label>
                             );
@@ -183,28 +181,7 @@ export default function GenerateTest() {
                   )}
                 />
 
-                <FormField
-                  control={form.control}
-                  name="company"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Company (Optional)</FormLabel>
-                      <FormControl>
-                        <Input
-                          placeholder="e.g., Google, Microsoft, Amazon"
-                          {...field}
-                          disabled={isBusy}
-                          data-testid="input-company"
-                        />
-                      </FormControl>
-                      <FormDescription>
-                        Target company for interview preparation
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
+                {format === "objective" && (<>
                 <FormField
                   control={form.control}
                   name="subject"
@@ -323,7 +300,7 @@ export default function GenerateTest() {
                   )}
                 />
 
-                {format === "objective" && <FormField
+                <FormField
                   control={form.control}
                   name="numberOfQuestions"
                   render={({ field }) => (
@@ -346,7 +323,7 @@ export default function GenerateTest() {
                       <FormMessage />
                     </FormItem>
                   )}
-                />}
+                />
 
                 <FormField
                   control={form.control}
@@ -379,6 +356,8 @@ export default function GenerateTest() {
                     </FormItem>
                   )}
                 />
+
+                </>)}
 
                 <div className="flex gap-4 pt-4">
                   <Button

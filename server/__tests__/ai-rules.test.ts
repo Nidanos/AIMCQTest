@@ -1,7 +1,7 @@
 // The checks that stand between the AI's replies and the database. No AI is called.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { paperPlan } from "@shared/exam";
+import { COMPANY_PATTERNS, paperPlan, questionsThrough, sectionIndexOf } from "@shared/exam";
 import type { Question, UserAnswer } from "@shared/schema";
 import { checkMcqs, checkWritten, keepAgreed, keepSound, nextBatch } from "../papers";
 import { checkMarks, firstGroup } from "../marking";
@@ -17,16 +17,37 @@ test("the paper formats add up", () => {
   assert.deepEqual([objective.totalQuestions, objective.totalMarks, objective.minutes], [15, 15, 15]);
 });
 
+test("the company papers have the shape of the real tests", () => {
+  const tcs = paperPlan("tcs-nqt"), accenture = paperPlan("accenture");
+  assert.deepEqual([tcs.totalQuestions, tcs.minutes, tcs.timedBySection], [65, 75, true]);
+  assert.deepEqual([accenture.totalQuestions, accenture.minutes, accenture.timedBySection], [45, 45, false]);
+  assert.equal(tcs.sections.reduce((sum, s) => sum + (s.minutes ?? 0), 0), tcs.minutes);
+  assert.ok([...tcs.sections, ...accenture.sections].every((s) => s.type === "mcq" && s.topics && s.topics.length > 5));
+  assert.deepEqual([1, 20, 21, 45, 46, 65].map((n) => sectionIndexOf(tcs.sections, n)), [0, 0, 1, 1, 2, 2]);
+  assert.equal(questionsThrough(tcs.sections, 1), 45);
+  for (const pattern of Object.values(COMPANY_PATTERNS)) assert.ok(pattern.leftOut && pattern.checkedOn && pattern.basedOn);
+});
+
+test("a batch never crosses into the next section", () => {
+  const paper = { format: "tcs-nqt" as const, totalQuestions: 65 };
+  const at = (ready: number) => { const b = nextBatch(paper, ready); return b && [b.section.title, b.done, b.count]; };
+  assert.deepEqual(at(0), ["Numerical Ability", 0, 10]);
+  assert.deepEqual(at(18), ["Numerical Ability", 18, 2]);
+  assert.deepEqual(at(20), ["Verbal Ability", 0, 10]);
+  assert.deepEqual(at(64), ["Reasoning Ability", 19, 1]);
+  assert.equal(at(65), null);
+});
+
 test("a paper is written section by section until nothing is missing", () => {
-  const existing: Pick<Question, "type">[] = [];
-  const steps: string[] = [];
   const paper = { format: "full" as const, totalQuestions: 39 };
-  for (let batch = nextBatch(paper, existing); batch; batch = nextBatch(paper, existing)) {
-    steps.push(`${batch.count} ${batch.type}`);
-    existing.push(...Array.from({ length: batch.count }, () => ({ type: batch!.type })));
+  const steps: string[] = [];
+  let ready = 0;
+  for (let batch = nextBatch(paper, ready); batch; batch = nextBatch(paper, ready)) {
+    steps.push(`${batch.count} ${batch.section.type}`);
+    ready += batch.count;
   }
   assert.deepEqual(steps, ["10 mcq", "10 mcq", "10 mcq", "4 short", "2 long", "2 problem", "1 problem"]);
-  assert.equal(existing.length, 39);
+  assert.equal(ready, 39);
 });
 
 test("shuffling options keeps the right answer right", () => {

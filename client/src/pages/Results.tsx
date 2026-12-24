@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { Award, Brain, CheckCircle2, XCircle, Share2, RotateCcw, Home, PencilLine } from "lucide-react";
 import { Link, useLocation } from "wouter";
-import { MARKING_POINTS, QUESTION_TYPES, SECTIONS } from "@shared/exam";
+import { MARKING_POINTS, paperPlan, sectionIndexOf } from "@shared/exam";
 import type { AttemptWithDetails } from "@shared/schema";
 import { AiKeyForm, needsKey } from "@/components/AiKey";
 import { PageHeader } from "@/components/PageHeader";
@@ -156,8 +156,11 @@ const handleReattempt = () => {
   const marksOf = (a: AttemptWithDetails["userAnswers"][number]) => a.marksAwarded ?? (a.isCorrect ? a.question.marks : 0);
   const sum = (values: number[]) => values.reduce((total, v) => total + v, 0);
   const totalMarks = sum(result.userAnswers.map((a) => a.question.marks));
-  const sections = QUESTION_TYPES.map((type) => ({ type, answers: result.userAnswers.filter((a) => a.question.type === type) }))
-    .filter((s) => s.answers.length > 0);
+  const plan = paperPlan(result.test.format, result.test.totalQuestions);
+  const sections = plan.sections.map(({ title }, index) => ({
+    title,
+    answers: result.userAnswers.filter((a) => sectionIndexOf(plan.sections, a.question.questionNumber) === index),
+  }));
   const percentage = result.percentage || 0;
 
   return (
@@ -224,12 +227,12 @@ const handleReattempt = () => {
 
             {sections.length > 1 && (
               <ul className="space-y-3">
-                {sections.map(({ type, answers }) => {
+                {sections.map(({ title, answers }) => {
                   const got = sum(answers.map(marksOf)), outOf = sum(answers.map((a) => a.question.marks));
                   return (
-                    <li key={type} className="space-y-1" data-testid={`section-${type}`}>
+                    <li key={title} className="space-y-1" data-testid="section-marks">
                       <div className="flex justify-between text-sm">
-                        <span>{SECTIONS[type].title}</span>
+                        <span>{title}</span>
                         <span>{got} / {outOf}</span>
                       </div>
                       <Progress value={(got / outOf) * 100} className="h-2" />

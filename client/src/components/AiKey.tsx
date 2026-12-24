@@ -31,7 +31,7 @@ export function AiKeyForm({ onSaved }: { onSaved?: () => void }) {
         <CardTitle>Add your free Groq key</CardTitle>
         <CardDescription>
           Your papers, marking and interviews are written by AI on your own free Groq account, so nobody else can use up your
-          share. A free account covers about 8 half papers a day.
+          share. A free account is enough for a few papers and interviews a day.
         </CardDescription>
       </CardHeader>
       <CardContent>

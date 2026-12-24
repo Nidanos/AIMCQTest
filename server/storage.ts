@@ -46,6 +46,7 @@ export interface IStorage {
     result: Partial<TestAttempt>,
     answers: InsertUserAnswer[]
   ): Promise<boolean>;
+  saveSectionStarts(attemptId: string, sectionStarts: number[]): Promise<void>;
   saveMarks(marks: Pick<UserAnswer, "id" | "marksAwarded" | "feedback">[]): Promise<void>;
   finishMarking(attemptId: string, result: Partial<TestAttempt>): Promise<void>;
   getUserAttempts(userId: string): Promise<(TestAttempt & { test: Test })[]>;
@@ -189,6 +190,13 @@ export class DatabaseStorage implements IStorage {
       if (answers.length > 0) await tx.insert(userAnswers).values(answers);
       return true;
     });
+  }
+
+  async saveSectionStarts(attemptId: string, sectionStarts: number[]): Promise<void> {
+    await db
+      .update(testAttempts)
+      .set({ sectionStarts })
+      .where(and(eq(testAttempts.id, attemptId), isNull(testAttempts.completedAt)));
   }
 
   async saveMarks(marks: Pick<UserAnswer, "id" | "marksAwarded" | "feedback">[]): Promise<void> {

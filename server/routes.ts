@@ -6,8 +6,9 @@ import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { aiFor, registerAiKeyRoutes } from "./aiKeys";
 import { isAuthenticated } from "./auth"; // Our new middleware
-import { PAPER_FORMATS, paperPlan, SECTIONS } from "@shared/exam";
-import { finalResult, gradeAnswers, secondsTaken } from "./grading";
+import { companyPattern, OFFERED_FORMATS, paperPlan, questionsThrough, SECTIONS } from "@shared/exam";
+import type { Test, TestAttempt } from "@shared/schema";
+import { finalResult, gradeAnswers, secondsTaken, sectionClock } from "./grading";
 import { handle, HttpError, ownedBy } from "./handle";
 import { registerInterviewRoutes } from "./interviewRoutes";
 import { firstGroup, markAnswers } from "./marking";
@@ -25,16 +26,24 @@ const generationLimits = generationLimitsFromEnv(process.env);
 const generationLimiter = new GenerationLimiter(generationLimits);
 setInterval(() => generationLimiter.sweep(), 5 * 60 * 1000);
 
-const newTest = z
-  .object({
-    company: z.string().trim().max(GENERATION_FIELD_LIMITS.company).optional(),
+const newTest = z.discriminatedUnion("format", [
+  z.object({
+    format: z.literal("objective"),
     subject: z.string().trim().min(1).max(GENERATION_FIELD_LIMITS.subject),
     difficulty: z.enum(["easy", "medium", "hard"]),
-    format: z.enum(PAPER_FORMATS).default("objective"),
-    numberOfQuestions: z.number().int().min(5).max(50).optional(), // objective tests only
+    numberOfQuestions: z.number().int().min(5).max(50),
     context: z.string().trim().max(GENERATION_FIELD_LIMITS.context).optional(),
-  })
-  .refine((t) => t.format !== "objective" || t.numberOfQuestions !== undefined);
+  }),
+  // A company paper is fixed: nothing else to choose
+  z.object({ format: z.enum(OFFERED_FORMATS).exclude(["objective"]) }),
+]);
+
+/** The clock of a running attempt: one for the whole paper, or one for the section being sat. */
+function clockOf(test: Test, attempt: TestAttempt) {
+  if (attempt.sectionStarts) return sectionClock(paperPlan(test.format, test.totalQuestions).sections, attempt.sectionStarts);
+  const secondsElapsed = secondsTaken(attempt.startedAt ?? new Date(), test.durationMinutes);
+  return { index: null, secondsElapsed, secondsLeft: test.durationMinutes === null ? null : test.durationMinutes * 60 - secondsElapsed };
+}
 
 const submission = z.object({
   answers: z
@@ -158,15 +167,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     );
     if (!decision.allowed) throw new HttpError(429, decision.reason);
 
-    const plan = paperPlan(data.format, data.numberOfQuestions);
-    const kind = data.format === "objective" ? data.difficulty : `${data.difficulty} ${data.format} paper`;
+    const pattern = companyPattern(data.format);
+    const plan = paperPlan(data.format, data.format === "objective" ? data.numberOfQuestions : 0);
     const test = await storage.createTest({
       userId: user.id,
-      title: `${data.subject} - ${kind}${data.company ? ` (${data.company})` : ""}`,
-      company: data.company,
-      subject: data.subject,
-      difficulty: data.difficulty,
-      context: data.context,
+      ...(data.format === "objective"
+        ? { title: `${data.subject} - ${data.difficulty}`, subject: data.subject, difficulty: data.difficulty, context: data.context }
+        : { title: pattern!.label, subject: pattern!.label, difficulty: "medium", company: pattern!.company }),
       format: data.format,
       totalQuestions: plan.totalQuestions,
       durationMinutes: plan.minutes,
@@ -184,10 +191,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/tests/:testId/build", isAuthenticated, handle((req, user) =>
     once(`build:${user.id}:${req.params.testId}`, async () => {
       const test = ownedBy(await storage.getTest(req.params.testId), user.id, "Test");
-      const existing = await storage.getQuestionsByTestId(test.id);
-      const written = await writeNextQuestions(await aiFor(user.id), test, existing, await storage.getRecentQuestionTexts(user.id, test.subject));
+      const ready = (await storage.getQuestionsByTestId(test.id)).length;
+      const written = await writeNextQuestions(await aiFor(user.id), test, ready, await storage.getRecentQuestionTexts(user.id, test.subject));
       await storage.createQuestions(written.map((q) => ({ ...q, testId: test.id })));
-      return { ...test, questionsReady: existing.length + written.length };
+      return { ...test, questionsReady: ready + written.length };
     }),
   ));
 
@@ -203,53 +210,53 @@ app.get("/api/tests", isAuthenticated, async (req: any, res) => {
   }
 });
 
-  app.get(
-    "/api/attempts/:attemptId",
-    isAuthenticated,
-    async (req: any, res) => {
-      try {
-        const userId = req.user.id;
-        const { attemptId } = req.params;
+  // The test page never gets the answer key. Answers and explanations are served only by /results,
+  // after the attempt is submitted, and the questions of a later section only once it has started.
+  app.get("/api/attempts/:attemptId", isAuthenticated, handle(async (req, user) => {
+    const attempt = ownedBy(await storage.getTestAttempt(req.params.attemptId), user.id, "Test attempt");
+    const test = ownedBy(await storage.getTest(attempt.testId), user.id, "Test");
+    const { index, ...clock } = clockOf(test, attempt);
+    const { sections } = paperPlan(test.format, test.totalQuestions);
+    const opened = index === null ? Infinity : questionsThrough(sections, index);
+    const questions = await storage.getQuestionsByTestId(test.id);
+    return {
+      attemptId: attempt.id,
+      testId: test.id,
+      testTitle: test.title,
+      format: test.format,
+      totalQuestions: test.totalQuestions,
+      questions: questions.filter((q) => q.questionNumber <= opened).map(toPublicQuestion),
+      completed: attempt.completedAt !== null,
+      sectionIndex: index, // null when the paper has one clock
+      // Seconds, not a clock time, so a wrong clock on the student's device doesn't matter
+      ...clock,
+    };
+  }));
 
-        const attempt = await storage.getTestAttempt(attemptId);
-        if (!attempt) {
-          return res.status(404).json({ message: "Test attempt not found" });
-        }
-        if (attempt.userId !== userId) {
-          return res.status(403).json({ message: "Forbidden" });
-        }
-
-        const test = await storage.getTest(attempt.testId);
-        if (!test) {
-          return res.status(404).json({ message: "Test not found" });
-        }
-
-        const questions = await storage.getQuestionsByTestId(test.id);
-        const elapsed = secondsTaken(attempt.startedAt ?? new Date(), test.durationMinutes);
-
-        // The test page never needs the key. Answers and explanations are
-        // served only by /results, after the attempt is submitted.
-        res.json({
-          attemptId: attempt.id,
-          testTitle: test.title,
-          questions: questions.map(toPublicQuestion),
-          completed: attempt.completedAt !== null,
-          // Seconds, not a clock time, so a wrong clock on the student's device doesn't matter
-          secondsElapsed: elapsed,
-          secondsLeft: test.durationMinutes === null ? null : test.durationMinutes * 60 - elapsed,
-        });
-      } catch (error) {
-        console.error("Error fetching test attempt:", error);
-        res.status(500).json({ message: "Failed to fetch test attempt" });
-      }
-    }
-  );
+  // Opens the next section and starts its clock. The one before it can't be opened again.
+  app.post("/api/attempts/:attemptId/sections/:index/start", isAuthenticated, handle((req, user) =>
+    once(`section:${req.params.attemptId}`, async () => {
+      const attempt = ownedBy(await storage.getTestAttempt(req.params.attemptId), user.id, "Test attempt");
+      const test = ownedBy(await storage.getTest(attempt.testId), user.id, "Test");
+      const { sections } = paperPlan(test.format, test.totalQuestions);
+      const index = Number(req.params.index), starts = attempt.sectionStarts ?? [];
+      if (attempt.completedAt || !sections[index] || index > starts.length) throw new HttpError(409, "This section can't be started.");
+      if (index < starts.length) return { sectionIndex: starts.length - 1 }; // a second click
+      const ready = (await storage.getQuestionsByTestId(test.id)).length;
+      if (ready < questionsThrough(sections, index)) throw new HttpError(409, "This section is still being written.");
+      await storage.saveSectionStarts(attempt.id, [...starts, Date.now()]);
+      return { sectionIndex: index };
+    }),
+  ));
 
   app.post("/api/attempts/:attemptId/submit", isAuthenticated, handle(async (req, user) => {
     const { answers } = submission.parse(req.body);
     const attempt = ownedBy(await storage.getTestAttempt(req.params.attemptId), user.id, "Test attempt");
     const test = ownedBy(await storage.getTest(attempt.testId), user.id, "Test");
     const questions = await storage.getQuestionsByTestId(test.id);
+    if (attempt.sectionStarts && attempt.sectionStarts.length < paperPlan(test.format, test.totalQuestions).sections.length) {
+      throw new HttpError(409, "Finish every section before you submit.");
+    }
     const graded = gradeAnswers(questions, answers);
     const result = finalResult(questions, graded);
 
@@ -258,7 +265,7 @@ app.get("/api/tests", isAuthenticated, async (req: any, res) => {
       attempt.id,
       {
         completedAt: new Date(),
-        timeTaken: secondsTaken(attempt.startedAt ?? new Date(), test.durationMinutes),
+        timeTaken: clockOf(test, attempt).secondsElapsed,
         ...result,
       },
       graded.map((answer) => ({ attemptId: attempt.id, ...answer })),
@@ -329,8 +336,17 @@ app.get("/api/tests", isAuthenticated, async (req: any, res) => {
   app.post("/api/tests/:testId/reattempt", isAuthenticated, handle(async (req, user) => {
     const test = ownedBy(await storage.getTest(req.params.testId), user.id, "Test");
     const ready = (await storage.getQuestionsByTestId(test.id)).length;
-    if (ready < test.totalQuestions) throw new HttpError(409, "This paper isn't ready yet.");
-    const attempt = await storage.createTestAttempt({ userId: user.id, testId: test.id, startedAt: new Date() });
+    const { sections, timedBySection } = paperPlan(test.format, test.totalQuestions);
+    // Later sections can still be written while the first one is sat
+    const needed = timedBySection ? questionsThrough(sections, 0) : test.totalQuestions;
+    if (ready < needed) throw new HttpError(409, "This paper isn't ready yet.");
+    const startedAt = new Date();
+    const attempt = await storage.createTestAttempt({
+      userId: user.id,
+      testId: test.id,
+      startedAt,
+      sectionStarts: timedBySection ? [startedAt.getTime()] : null,
+    });
     return { attemptId: attempt.id, message: "New attempt created successfully" };
   }));
 

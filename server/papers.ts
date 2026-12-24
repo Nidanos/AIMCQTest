@@ -1,7 +1,7 @@
 import type OpenAI from "openai";
 import { z } from "zod";
-import { MARKING_POINTS, SECTIONS, paperPlan, type QuestionType, type Section } from "@shared/exam";
-import type { InsertQuestion, Question, Test } from "@shared/schema";
+import { MARKING_POINTS, SECTIONS, companyPattern, paperPlan, questionsThrough, sectionIndexOf, type QuestionType, type Section } from "@shared/exam";
+import type { InsertQuestion, Test } from "@shared/schema";
 import { AiUnavailableError, askJson } from "./llm";
 
 /** Questions asked for in one AI call. Small enough that a call fits Groq's per-minute token limit. */
@@ -36,7 +36,7 @@ Rules for every question:
 1. Stay strictly inside "subject", and inside "syllabus" when it is given. Use "focus" to choose topics when it is given.
 2. If "company" is given, match the style and level of its hiring tests as far as you know them. Never claim that a question is a real past question.
 3. Match "difficulty": easy = one step, direct use of a basic idea. medium = two or three steps, or combining two ideas. hard = several steps, subtle traps, the level that separates top candidates.
-4. "angles" lists one angle per question. Question 1 uses the first angle, question 2 the second, and so on.
+4. "topics" or "angles" lists one entry per question. Question 1 uses the first entry, question 2 the second, and so on.
 5. Never repeat or lightly reword anything in "alreadyAsked", and test a different topic from it where you can.
 6. Each question is complete by itself. No "as above", no missing data, no reference to a picture.
 7. Be factually correct. Work out the answer before you write it down. If you are unsure of a fact, ask something else.
@@ -221,46 +221,52 @@ export function checkWritten(reply: z.infer<typeof writtenReply>, type: Question
   }));
 }
 
-/** What the paper still needs, in section order. Null when it is complete. */
-export function nextBatch(test: Pick<Test, "format" | "totalQuestions">, existing: Pick<Question, "type">[]): Section | null {
-  for (const { type, count } of paperPlan(test.format, test.totalQuestions).sections) {
-    const missing = count - existing.filter((q) => q.type === type).length;
-    if (missing > 0) return { type, count: Math.min(missing, BATCH[type]) };
-  }
-  return null;
+/** What the paper still needs next, in section order. Null when it is complete. */
+export function nextBatch(test: Pick<Test, "format" | "totalQuestions">, questionsReady: number): Batch | null {
+  if (questionsReady >= test.totalQuestions) return null;
+  const { sections } = paperPlan(test.format, test.totalQuestions);
+  const index = sectionIndexOf(sections, questionsReady + 1);
+  const section = sections[index];
+  const missing = questionsThrough(sections, index) - questionsReady;
+  return { section, done: section.count - missing, count: Math.min(missing, BATCH[section.type]) };
 }
+type Batch = { section: Section; /** questions of this section already written */ done: number; count: number };
 
 /** Writes the next few questions of a paper, or returns [] when nothing is missing. */
 export async function writeNextQuestions(
   ai: OpenAI,
   test: Test,
-  existing: Question[],
+  questionsReady: number,
   alreadyAsked: string[],
 ): Promise<Omit<InsertQuestion, "testId">[]> {
-  const batch = nextBatch(test, existing);
+  const batch = nextBatch(test, questionsReady);
   if (!batch) return [];
+  const { type } = batch.section;
+  const subject = companyPattern(test.format) ? batch.section.title : test.subject;
   // A batch can fail its check completely, above all when it holds a single question
   for (let attempt = 0; attempt < 2; attempt++) {
-    const written = await writeBatch(ai, test, batch, existing.length, alreadyAsked);
-    const checked = await (batch.type === "mcq" ? checkAnswerKey : reviewWritten)(ai, test.subject, written);
-    console.log(`[${batch.type}] kept ${checked.length} of ${written.length} questions`);
-    if (checked.length > 0) return checked.map((q, i) => ({ ...q, questionNumber: existing.length + i + 1 }));
+    const written = await writeBatch(ai, test, subject, batch, alreadyAsked);
+    const checked = await (type === "mcq" ? checkAnswerKey : reviewWritten)(ai, subject, written);
+    console.log(`[${subject}, ${type}] kept ${checked.length} of ${written.length} questions`);
+    if (checked.length > 0) return checked.map((q, i) => ({ ...q, questionNumber: questionsReady + i + 1 }));
   }
   throw new AiUnavailableError("The new questions didn't pass our check. Your paper is saved. Please continue to write new ones.");
 }
 
-function writeBatch(ai: OpenAI, test: Test, { type, count }: Section, done: number, alreadyAsked: string[]): Promise<NewQuestion[]> {
+function writeBatch(ai: OpenAI, test: Test, subject: string, { section, done, count }: Batch, alreadyAsked: string[]): Promise<NewQuestion[]> {
+  const { type, topics } = section;
+  const inTurn = (list: string[]) => Array.from({ length: count }, (_, i) => list[(done + i) % list.length]);
   const common = {
     temperature: 0.5,
     maxTokens: 4500,
     input: {
-      subject: test.subject,
-      syllabus: SYLLABUS[test.subject],
+      subject,
+      syllabus: SYLLABUS[subject],
       company: test.company || undefined,
       difficulty: test.difficulty,
       focus: test.context || undefined,
       count,
-      angles: Array.from({ length: count }, (_, i) => ANGLES[(done + i) % ANGLES.length]),
+      ...(topics ? { topics: inTurn(topics) } : { angles: inTurn(ANGLES) }),
       alreadyAsked,
     },
   };

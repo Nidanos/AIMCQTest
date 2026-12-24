@@ -64,3 +64,16 @@ export function secondsTaken(startedAt: Date, durationMinutes: number | null, no
   const elapsed = Math.max(0, Math.round((now - startedAt.getTime()) / 1000));
   return Math.min(elapsed, (durationMinutes ?? 180) * 60);
 }
+
+/** Where a student is in a paper timed by section. `starts` holds when each section was started. */
+export function sectionClock(sections: { minutes?: number }[], starts: number[], now = Date.now()) {
+  const index = starts.length - 1;
+  const limit = (i: number) => (sections[i].minutes ?? 0) * 60;
+  const spent = (i: number) => Math.min(limit(i), Math.max(0, Math.round(((starts[i + 1] ?? now) - starts[i]) / 1000)));
+  return {
+    index,
+    secondsLeft: limit(index) - spent(index),
+    /** Time spent in all sections so far, without the breaks between them. */
+    secondsElapsed: starts.reduce((sum, _, i) => sum + spent(i), 0),
+  };
+}

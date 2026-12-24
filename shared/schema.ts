@@ -94,6 +94,7 @@ export const testAttempts = pgTable("test_attempts", {
     .notNull()
     .references(() => tests.id, { onDelete: "cascade" }),
   startedAt: timestamp("started_at").defaultNow(),
+  sectionStarts: jsonb("section_starts").$type<number[]>(), // when each section was started (ms), for papers timed by section
   completedAt: timestamp("completed_at"),
   score: integer("score"), // marks
   percentage: integer("percentage"), // null after completion means written answers are still being marked

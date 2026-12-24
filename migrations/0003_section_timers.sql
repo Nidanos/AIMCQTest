@@ -1,0 +1,1 @@
+ALTER TABLE "test_attempts" ADD COLUMN "section_starts" jsonb;
