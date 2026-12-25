@@ -58,6 +58,14 @@ describe("saving attempts and interviews", { skip }, () => {
     attemptId = (await storage.createTestAttempt({ userId: user.id, testId: t.id })).id;
   });
 
+  test("a batch written twice, by the old and the new server during a deploy, is saved once", async () => {
+    const [q] = await storage.getQuestionsByTestId((await storage.getTestAttempt(attemptId))!.testId);
+    const { id: _id, ...again } = q;
+    assert.deepEqual(await storage.createQuestions([{ ...again, questionText: "another question 1" }]), []);
+    const saved = await storage.getQuestionsByTestId(q.testId);
+    assert.deepEqual(saved.map((s) => s.questionText), ["Q1", "Q2"]);
+  });
+
   function submission(score: number) {
     return {
       result: { completedAt: new Date(), score, percentage: score * 50, grade: score === 2 ? "A+" : "F", timeTaken: 30 },

@@ -132,7 +132,8 @@ export class DatabaseStorage implements IStorage {
   // Question operations
   async createQuestions(questionsData: InsertQuestion[]): Promise<Question[]> {
     if (questionsData.length === 0) return [];
-    return await db.insert(questions).values(questionsData).returning();
+    // During a deploy the old and the new server can both write the same batch. The first one counts.
+    return await db.insert(questions).values(questionsData).onConflictDoNothing().returning();
   }
 
   async getQuestionsByTestId(testId: string): Promise<Question[]> {

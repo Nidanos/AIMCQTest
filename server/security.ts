@@ -2,6 +2,31 @@
 // tests run with plain `node --test` and no extra packages.
 
 // ---------------------------------------------------------------------------
+// Response headers.
+// ---------------------------------------------------------------------------
+
+/**
+ * Students type their Groq key here and the AI writes text that is shown as Markdown. So no other site may
+ * frame the pages, only our own scripts run, and an image in AI text can't call another server.
+ */
+export const SECURITY_HEADERS = {
+  "Content-Security-Policy": [
+    "default-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com",
+    "img-src 'self' data:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join("; "),
+  "Strict-Transport-Security": "max-age=31536000",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Permissions-Policy": "microphone=(self), camera=(), geolocation=()",
+};
+
+// ---------------------------------------------------------------------------
 // Answer key: a running test must never carry the answers.
 // ---------------------------------------------------------------------------
 
@@ -180,9 +205,3 @@ export class GenerationLimiter {
   }
 }
 
-/** Maximum lengths for the free-text fields of a generation request. */
-export const GENERATION_FIELD_LIMITS = {
-  company: 100,
-  subject: 100,
-  context: 500,
-} as const;

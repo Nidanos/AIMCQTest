@@ -16,7 +16,7 @@ export const clientFor = (apiKey: string) => new OpenAI({ apiKey, baseURL: BASE_
 
 /** The AI service failed or is out of allowance. The message is safe to show to a student. */
 export class AiUnavailableError extends Error {
-  /** `busy` means the per-minute allowance is used up, so the same call works a little later. */
+  /** `busy` means the same call is likely to work a little later, so the page waits and asks again by itself. */
   constructor(message: string, readonly busy = false) {
     super(message);
   }

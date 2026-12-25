@@ -11,6 +11,25 @@ export const SECTIONS: Record<QuestionType, { title: string; marks: number; maxA
   problem: { title: "Problem solving", marks: 10, maxAnswer: 8000, hint: "Write your full solution and explain it. Code is not run." },
 };
 
+/** What a student can practise by subject. */
+export const SUBJECTS = {
+  "data-structures": "Data Structures",
+  algorithms: "Algorithms",
+  "system-design": "System Design",
+  databases: "Databases",
+  "operating-systems": "Operating Systems",
+  networking: "Networking",
+  "web-development": "Web Development",
+  "machine-learning": "Machine Learning",
+  "cloud-computing": "Cloud Computing",
+  javascript: "JavaScript",
+  python: "Python",
+  java: "Java",
+  cpp: "C++",
+  "aptitude-and-reasoning": "Aptitude and Reasoning",
+} as const;
+export type Subject = keyof typeof SUBJECTS;
+
 /** Every written question is marked against this many points, each worth an equal share. */
 export const MARKING_POINTS = 5;
 

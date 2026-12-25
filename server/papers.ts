@@ -257,7 +257,7 @@ export async function writeNextQuestions(
     console.log(`[${subject}, ${type}] kept ${checked.length} of ${written.length} questions`);
     if (checked.length > 0) return checked.map((q, i) => ({ ...q, questionNumber: questionsReady + i + 1 }));
   }
-  throw new AiUnavailableError("The new questions didn't pass our check. Your paper is saved. Please continue to write new ones.");
+  throw new AiUnavailableError("The new questions didn't pass our check. Your paper is saved. Please continue to write new ones.", true);
 }
 
 function writeBatch(ai: OpenAI, test: Test, subject: string, { section, done, count }: Batch, alreadyAsked: string[]): Promise<NewQuestion[]> {

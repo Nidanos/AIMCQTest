@@ -47,7 +47,7 @@ connection string (not the `-pooler` one).
 3. Read the SQL. If it drops or rewrites a column that has data, change it by hand first.
 4. Open the pull request. CI builds a fresh database from all migrations, fails if `schema.ts`
    changed without a migration, and runs the database tests against it.
-5. Before merging (merging deploys), apply it to Neon: `DATABASE_URL="$NEON_URL" npm run db:migrate`.
+5. Before merging (merging deploys), apply it to Neon: `bash script/migrate-live.sh`. The two numbers it prints must match.
 
 Never run `npm run db:push` against Neon again. It changes the database without leaving a migration,
 so the migrations would stop describing production.
