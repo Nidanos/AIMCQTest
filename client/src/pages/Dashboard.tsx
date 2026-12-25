@@ -4,9 +4,10 @@ import { useToast } from "@/hooks/use-toast";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Brain, LogOut, Plus, Clock, Target, TrendingUp, Award } from "lucide-react";
+import { Brain, KeyRound, LogOut, Mic, Plus, Clock, Target, TrendingUp, Award } from "lucide-react";
 import { Link, useLocation } from "wouter";
-import type { TestAttempt, Test } from "@shared/schema";
+import { ROUND_LABELS } from "@shared/exam";
+import type { Interview, TestAttempt, Test } from "@shared/schema";
 import { apiRequest } from "@/lib/queryClient";
 
 type AttemptWithTest = TestAttempt & { test: Test };
@@ -38,6 +39,11 @@ export default function Dashboard() {
 
   const { data: tests = [], isLoading: testsLoading } = useQuery<Test[]>({
     queryKey: ["/api/tests"],
+    enabled: isAuthenticated,
+  });
+
+  const { data: interviews = [] } = useQuery<Omit<Interview, "report" | "background">[]>({
+    queryKey: ["/api/interviews"],
     enabled: isAuthenticated,
   });
 
@@ -112,8 +118,9 @@ export default function Dashboard() {
   }
 
   const totalAttempts = attempts.length;
-  const averageScore = attempts.length > 0
-    ? Math.round(attempts.reduce((sum, a) => sum + (a.percentage || 0), 0) / attempts.length)
+  const marked = attempts.filter((a) => a.percentage !== null);
+  const averageScore = marked.length > 0
+    ? Math.round(marked.reduce((sum, a) => sum + (a.percentage || 0), 0) / marked.length)
     : 0;
   const completedTests = attempts.filter(a => a.completedAt).length;
   const bestScore = attempts.length > 0
@@ -149,6 +156,12 @@ export default function Dashboard() {
                 {user?.firstName || user?.email?.split("@")[0] || "User"}
               </span>
             </div>
+            <Link href="/ai-key">
+              <Button variant="ghost" size="sm" data-testid="button-ai-key">
+                <KeyRound className="h-5 w-5 sm:mr-2" />
+                <span className="sr-only sm:not-sr-only">AI key</span>
+              </Button>
+            </Link>
             <Button variant="ghost" size="icon" onClick={handleLogout} disabled={logoutMutation.isPending} data-testid="button-logout">
               <LogOut className="h-5 w-5" />
             </Button>
@@ -225,14 +238,41 @@ export default function Dashboard() {
         </div>
 
         {/* Action Button */}
-        <div className="mb-8">
+        <div className="mb-8 flex flex-col gap-3 sm:flex-row">
           <Link href="/generate">
             <Button size="lg" className="w-full sm:w-auto" data-testid="button-generate-test">
               <Plus className="mr-2 h-5 w-5" />
-              Generate New Test
+              New practice paper
+            </Button>
+          </Link>
+          <Link href="/interview">
+            <Button size="lg" variant="outline" className="w-full sm:w-auto" data-testid="button-new-interview">
+              <Mic className="mr-2 h-5 w-5" />
+              Mock interview
             </Button>
           </Link>
         </div>
+
+        {interviews.length > 0 && (
+          <Card className="mb-8">
+            <CardHeader>
+              <CardTitle className="text-2xl">Mock Interviews</CardTitle>
+            </CardHeader>
+            <CardContent className="divide-y">
+              {interviews.map((i) => (
+                <Link key={i.id} href={`/interview/${i.id}`} className="flex items-center justify-between gap-4 py-4 hover-elevate" data-testid={`link-interview-${i.id}`}>
+                  <div>
+                    <div className="font-semibold">{i.role}{i.company ? ` (${i.company})` : ""}</div>
+                    <div className="text-sm text-muted-foreground">{ROUND_LABELS[i.round]}</div>
+                  </div>
+                  <div className={i.completedAt ? "text-2xl font-bold" : "text-sm text-muted-foreground"}>
+                    {i.completedAt ? `${i.score}%` : "Not finished"}
+                  </div>
+                </Link>
+              ))}
+            </CardContent>
+          </Card>
+        )}
 
         {/* Test History */}
         <Card>
@@ -274,12 +314,11 @@ export default function Dashboard() {
                 {dashboardRows.map(({ test, attempt }) => {
                   const isCompleted = !!attempt?.completedAt;
                   const isInProgress = !!attempt && !isCompleted;
-                  // Completed/in-progress attempts have a results page; unattempted
-                  // tests are non-clickable for now (auto-attempt creation should
-                  // mean this branch is rarely hit in practice).
+                  // An unfinished paper continues from its own page, a running attempt from the test
+                  const href = isCompleted ? `/results/${attempt.id}` : isInProgress ? `/test/${attempt.id}` : `/exam/${test.id}`;
                   const card = (
                     <Card
-                      className={`${attempt ? "hover-elevate active-elevate-2 cursor-pointer" : "opacity-80"}`}
+                      className="hover-elevate active-elevate-2 cursor-pointer"
                       data-testid={`card-test-${test.id}`}
                     >
                       <CardContent className="p-6">
@@ -297,7 +336,9 @@ export default function Dashboard() {
                             </div>
                           </div>
                           <div className="flex items-center gap-6">
-                            {isCompleted && attempt ? (
+                            {isCompleted && attempt.percentage === null ? (
+                              <div className="text-sm font-medium">Being marked</div>
+                            ) : isCompleted && attempt ? (
                               <>
                                 <div className="text-right">
                                   <div className="text-2xl font-bold" data-testid={`text-score-${test.id}`}>
@@ -325,12 +366,10 @@ export default function Dashboard() {
                       </CardContent>
                     </Card>
                   );
-                  return attempt ? (
-                    <Link key={test.id} href={`/results/${attempt.id}`}>
+                  return (
+                    <Link key={test.id} href={href}>
                       {card}
                     </Link>
-                  ) : (
-                    <div key={test.id}>{card}</div>
                   );
                 })}
               </div>

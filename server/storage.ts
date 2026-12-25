@@ -18,7 +18,7 @@ import {
   type AttemptWithDetails,
 } from "@shared/schema";
 import { db } from "./db";
-import { eq, desc, and, gte, count, isNull } from "drizzle-orm";
+import { eq, desc, and, gte, count, isNull, sql } from "drizzle-orm";
 
 export interface IStorage {
   // User operations
@@ -36,6 +36,7 @@ export interface IStorage {
   // Question operations
   createQuestions(questions: InsertQuestion[]): Promise<Question[]>;
   getQuestionsByTestId(testId: string): Promise<Question[]>;
+  getRecentQuestionTexts(userId: string, subject: string): Promise<string[]>;
 
   // Test attempt operations
   createTestAttempt(attempt: InsertTestAttempt): Promise<TestAttempt>;
@@ -45,6 +46,9 @@ export interface IStorage {
     result: Partial<TestAttempt>,
     answers: InsertUserAnswer[]
   ): Promise<boolean>;
+  saveSectionStarts(attemptId: string, sectionStarts: number[]): Promise<void>;
+  saveMarks(marks: Pick<UserAnswer, "id" | "marksAwarded" | "feedback">[]): Promise<void>;
+  finishMarking(attemptId: string, result: Partial<TestAttempt>): Promise<void>;
   getUserAttempts(userId: string): Promise<(TestAttempt & { test: Test })[]>;
   getAttemptWithDetails(id: string): Promise<AttemptWithDetails | undefined>;
 
@@ -139,6 +143,18 @@ export class DatabaseStorage implements IStorage {
       .orderBy(questions.questionNumber);
   }
 
+  /** The start of the student's latest questions on a subject, so a new paper asks something else. */
+  async getRecentQuestionTexts(userId: string, subject: string): Promise<string[]> {
+    const rows = await db
+      .select({ text: sql<string>`left(${questions.questionText}, 100)` })
+      .from(questions)
+      .innerJoin(tests, eq(questions.testId, tests.id))
+      .where(and(eq(tests.userId, userId), eq(tests.subject, subject)))
+      .orderBy(desc(tests.createdAt), desc(questions.questionNumber))
+      .limit(40);
+    return rows.map((row) => row.text);
+  }
+
   // Test attempt operations
   async createTestAttempt(
     attemptData: InsertTestAttempt
@@ -174,6 +190,28 @@ export class DatabaseStorage implements IStorage {
       if (answers.length > 0) await tx.insert(userAnswers).values(answers);
       return true;
     });
+  }
+
+  async saveSectionStarts(attemptId: string, sectionStarts: number[]): Promise<void> {
+    await db
+      .update(testAttempts)
+      .set({ sectionStarts })
+      .where(and(eq(testAttempts.id, attemptId), isNull(testAttempts.completedAt)));
+  }
+
+  async saveMarks(marks: Pick<UserAnswer, "id" | "marksAwarded" | "feedback">[]): Promise<void> {
+    await db.transaction(async (tx) => {
+      for (const { id, marksAwarded, feedback } of marks) {
+        await tx.update(userAnswers).set({ marksAwarded, feedback }).where(eq(userAnswers.id, id));
+      }
+    });
+  }
+
+  async finishMarking(attemptId: string, result: Partial<TestAttempt>): Promise<void> {
+    await db
+      .update(testAttempts)
+      .set(result)
+      .where(and(eq(testAttempts.id, attemptId), isNull(testAttempts.percentage)));
   }
 
   async getUserAttempts(

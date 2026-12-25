@@ -9,6 +9,11 @@ import Dashboard from "@/pages/Dashboard";
 import GenerateTest from "@/pages/GenerateTest";
 import TakeTest from "@/pages/TakeTest";
 import Results from "@/pages/Results";
+import AiKeyPage from "@/pages/AiKeyPage";
+import { NeedsAiKey } from "@/components/AiKey";
+import Exam from "@/pages/Exam";
+import InterviewSetup from "@/pages/InterviewSetup";
+import Interview from "@/pages/Interview";
 import NotFound from "@/pages/not-found";
 import SSOCallback from "@/pages/SSOCallback";
 
@@ -50,9 +55,13 @@ function Router() {
       <Switch>
         <Route path="/sso" component={SSOCallback} />
         <Route path="/" component={Dashboard} />
-        <Route path="/generate" component={GenerateTest} />
+        <Route path="/generate"><NeedsAiKey><GenerateTest /></NeedsAiKey></Route>
+        <Route path="/ai-key" component={AiKeyPage} />
+        <Route path="/exam/:testId" component={Exam} />
         <Route path="/test/:attemptId" component={TakeTest} />
         <Route path="/results/:attemptId" component={Results} />
+        <Route path="/interview"><NeedsAiKey><InterviewSetup /></NeedsAiKey></Route>
+        <Route path="/interview/:id" component={Interview} />
 
         {/* Authenticated 404 */}
         <Route component={NotFound} />

@@ -284,9 +284,9 @@ Create a `.env.local` file in the project root:
 
 ```env
 # OpenAI Configuration
-VITE_OPENAI_API_KEY=sk_your_openai_api_key_here
-OPENAI_API_KEY=sk_your_openai_api_key_here
-OPENAI_MODEL=gpt-4-turbo  # or gpt-3.5-turbo for cost optimization
+# Each student adds their own Groq key in the app. This secret encrypts those keys: openssl rand -base64 32
+AI_KEY_SECRET=
+# Optional: OPENAI_MODEL (default openai/gpt-oss-120b), and OPENAI_API_KEY only for script/try-ai.ts
 
 # Database Configuration
 DATABASE_URL=postgresql://user:password@localhost:5432/aimcqtest

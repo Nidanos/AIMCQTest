@@ -84,8 +84,9 @@ app.use((req: any, res, next) => {
     const status = err.status || err.statusCode || 500;
     const message = err.message || "Internal Server Error";
 
+    // Throwing here would make Express cut the connection before the reply arrives
+    if (status >= 500) console.error("Unhandled error:", err);
     res.status(status).json({ message });
-    throw err;
   });
 
   if (app.get("env") === "development") {
