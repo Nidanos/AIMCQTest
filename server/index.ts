@@ -1,12 +1,17 @@
+import compression from "compression";
 import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
 import passport from "passport";
 import { sessionMiddleware } from "./auth";
-import { isCrossSiteRequest, parseOriginList } from "./security";
+import { isCrossSiteRequest, parseOriginList, SECURITY_HEADERS } from "./security";
 
 const app = express();
 app.set("trust proxy", 1); // Trust first proxy
+app.disable("x-powered-by");
+app.use(compression());
+// Vite's development page needs inline scripts, which the policy forbids
+if (process.env.NODE_ENV === "production") app.use((_req, res, next) => { res.set(SECURITY_HEADERS); next(); });
 
 const allowedOrigins = parseOriginList(process.env.ALLOWED_ORIGINS);
 
@@ -79,10 +84,12 @@ app.use((req: any, res, next) => {
 
 (async () => {
   const server = await registerRoutes(app);
+  app.use("/api", (_req, res) => { res.status(404).json({ message: "Not found" }); });
 
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
-    const message = err.message || "Internal Server Error";
+    // An internal error can name tables or addresses, so it goes to the log and not to the student
+    const message = status >= 500 ? "Something went wrong. Please try again." : err.message;
 
     // Throwing here would make Express cut the connection before the reply arrives
     if (status >= 500) console.error("Unhandled error:", err);

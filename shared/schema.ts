@@ -62,7 +62,7 @@ export const tests = pgTable("tests", {
   totalQuestions: integer("total_questions").notNull(), // planned; the paper is ready once this many are saved
   durationMinutes: integer("duration_minutes"), // null on tests made before papers were timed
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (table) => [index("tests_user_id_idx").on(table.userId)]);
 
 // Questions table - stores individual questions for each test
 export const questions = pgTable("questions", {
@@ -80,7 +80,7 @@ export const questions = pgTable("questions", {
   correctAnswer: integer("correct_answer"), // 0-3 index, null for written questions
   reasoning: text("reasoning").notNull(), // why the answer is right; the model answer for written questions
   markingPoints: jsonb("marking_points").$type<string[]>(), // written questions only
-});
+}, (table) => [uniqueIndex("questions_number_idx").on(table.testId, table.questionNumber)]);
 
 // Test attempts table - tracks when users take tests
 export const testAttempts = pgTable("test_attempts", {
@@ -100,7 +100,7 @@ export const testAttempts = pgTable("test_attempts", {
   percentage: integer("percentage"), // null after completion means written answers are still being marked
   grade: varchar("grade", { length: 2 }),
   timeTaken: integer("time_taken"), // in seconds
-});
+}, (table) => [index("test_attempts_user_id_idx").on(table.userId)]);
 
 // User answers table - stores answers for each question in an attempt
 export const userAnswers = pgTable("user_answers", {
@@ -118,7 +118,7 @@ export const userAnswers = pgTable("user_answers", {
   answerText: text("answer_text"),
   marksAwarded: integer("marks_awarded"), // null until a written answer is marked
   feedback: text("feedback"),
-});
+}, (table) => [index("user_answers_attempt_id_idx").on(table.attemptId)]);
 
 // Voice mock interviews. Recordings are never stored, only the text of the answers.
 export const interviews = pgTable(

@@ -1,10 +1,26 @@
+/** Chrome loads its voices in the background, so the list is empty at first. */
+async function loadVoices(): Promise<SpeechSynthesisVoice[]> {
+  if (speechSynthesis.getVoices().length === 0) {
+    await new Promise((resolve) => {
+      speechSynthesis.addEventListener("voiceschanged", resolve, { once: true });
+      setTimeout(resolve, 1000);
+    });
+  }
+  return speechSynthesis.getVoices();
+}
+
+let latest = 0;
+
 /** Reads text aloud with the browser's own voice and resolves when it has finished. */
-export function speak(text: string): Promise<void> {
-  if (!("speechSynthesis" in window)) return Promise.resolve();
+export async function speak(text: string): Promise<void> {
+  if (!("speechSynthesis" in window)) return;
+  const turn = ++latest;
+  const allVoices = await loadVoices();
+  if (turn !== latest) return; // stopped while the voices were loading
   return new Promise((resolve) => {
     const utterance = new SpeechSynthesisUtterance(text);
     // Voices on the device keep the text on the device; others are read out by a remote service
-    const voices = speechSynthesis.getVoices().filter((v) => v.localService && v.lang.startsWith("en"));
+    const voices = allVoices.filter((v) => v.localService && v.lang.startsWith("en"));
     utterance.voice = voices.find((v) => v.lang === "en-IN") ?? voices[0] ?? null;
     utterance.lang = utterance.voice?.lang ?? "en-IN";
     // Some browsers never say they have finished, so don't wait forever
@@ -18,7 +34,10 @@ export function speak(text: string): Promise<void> {
   });
 }
 
-export const stopSpeaking = () => window.speechSynthesis?.cancel();
+export function stopSpeaking() {
+  latest++;
+  window.speechSynthesis?.cancel();
+}
 
 const FORMATS = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus"];
 

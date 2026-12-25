@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from "react";
-import { useAuth } from "@/hooks/useAuth";
 import { useToast } from "@/hooks/use-toast";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -15,15 +14,14 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { PageHeader } from "@/components/PageHeader";
+import { PageError, PageHeader } from "@/components/PageHeader";
 import { PaperProgress } from "@/components/PaperProgress";
 import { CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { usePaper } from "@/hooks/usePaper";
 import { Textarea } from "@/components/ui/textarea";
 import { Brain, Clock, ChevronLeft, ChevronRight, Flag, LogOut, CheckCircle2 } from "lucide-react";
 import { useLocation } from "wouter";
-import { apiRequest, queryClient } from "@/lib/queryClient";
-import { isUnauthorizedError } from "@/lib/authUtils";
+import { ApiError, apiRequest, queryClient } from "@/lib/queryClient";
 import { paperPlan, questionsThrough, sectionIndexOf, SECTIONS, type PaperFormat } from "@shared/exam";
 import type { Question } from "@shared/schema";
 import ReactMarkdown from "react-markdown";
@@ -72,7 +70,6 @@ function useSavedAnswers(attemptId: string) {
 
 export default function TakeTest({ params }: { params: { attemptId: string } }) {
   const { toast } = useToast();
-  const { isAuthenticated, isLoading: authLoading } = useAuth();
   const [, navigate] = useLocation();
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const { answers, setAnswers, forget } = useSavedAnswers(params.attemptId);
@@ -81,23 +78,8 @@ export default function TakeTest({ params }: { params: { attemptId: string } }) 
   const [finishedSection, setFinishedSection] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now);
 
-  useEffect(() => {
-    if (!authLoading && !isAuthenticated) {
-      toast({
-        title: "Unauthorized",
-        description: "You are logged out. Logging in again...",
-        variant: "destructive",
-      });
-      setTimeout(() => {
-        window.location.href = import.meta.env.VITE_GRADPLACIFYR_LOGIN_URL;
-      }, 500);
-      return;
-    }
-  }, [isAuthenticated, authLoading, toast]);
-
-  const { data: testData, dataUpdatedAt, isLoading } = useQuery<TestData>({
+  const { data: testData, dataUpdatedAt, error } = useQuery<TestData>({
     queryKey: ["/api/attempts", params.attemptId],
-    enabled: isAuthenticated,
   });
 
   useEffect(() => {
@@ -144,16 +126,9 @@ export default function TakeTest({ params }: { params: { attemptId: string } }) 
       navigate(`/results/${params.attemptId}`);
     },
     onError: (error: Error) => {
-      if (isUnauthorizedError(error)) {
-        toast({
-          title: "Unauthorized",
-          description: "You are logged out. Logging in again...",
-          variant: "destructive",
-        });
-        setTimeout(() => {
-          window.location.href = import.meta.env.VITE_GRADPLACIFYR_LOGIN_URL;
-        }, 500);
-        return;
+      // Already submitted, for example in another tab: load it again, which opens the result
+      if (error instanceof ApiError && error.status === 409) {
+        queryClient.invalidateQueries({ queryKey: ["/api/attempts", params.attemptId], exact: true });
       }
       toast({
         title: "Submission Failed",
@@ -172,7 +147,8 @@ export default function TakeTest({ params }: { params: { attemptId: string } }) 
     if (testData?.completed) navigate(`/results/${params.attemptId}`, { replace: true });
   }, [testData?.completed]);
 
-  if (authLoading || isLoading || !testData || !plan || testData.completed) {
+  if (error && !testData) return <PageError message={error.message} />;
+  if (!testData || !plan || testData.completed) {
     return (
       <div className="flex h-screen items-center justify-center">
         <div className="text-center space-y-4">

@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { companyPattern, paperPlan, questionsThrough, SECTIONS } from "@shared/exam";
-import { PageHeader, PageSpinner } from "@/components/PageHeader";
+import { PageError, PageHeader, PageSpinner } from "@/components/PageHeader";
 import { PaperProgress } from "@/components/PaperProgress";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -24,7 +24,7 @@ export default function Exam({ params }: { params: { testId: string } }) {
     onError: (err: Error) => toast({ title: "Couldn't start the exam", description: err.message, variant: "destructive" }),
   });
 
-  if (error) return <Message title="Paper not found" text={error.message} />;
+  if (error && !paper) return <PageError message={error.message} />;
   if (!paper) return <PageSpinner label="Loading paper..." />;
 
   const { sections, totalMarks, timedBySection } = paperPlan(paper.format, paper.totalQuestions);
@@ -125,11 +125,4 @@ const Layout = ({ children }: { children: React.ReactNode }) => (
     <PageHeader />
     <main className="container mx-auto max-w-3xl px-6 py-12">{children}</main>
   </div>
-);
-
-const Message = ({ title, text }: { title: string; text: string }) => (
-  <Layout>
-    <h1 className="text-2xl font-bold">{title}</h1>
-    <p className="text-muted-foreground">{text}</p>
-  </Layout>
 );

@@ -1,13 +1,14 @@
 import passport from "passport";
 import session from "express-session";
 import connectPg from "connect-pg-simple";
+import { pool } from "./db";
 import { storage } from "./storage";
 import type { User } from "@shared/schema";
 
 // 1. Setup Session Store
 const PgStore = connectPg(session);
 const sessionStore = new PgStore({
-  conString: process.env.DATABASE_URL,
+  pool,
   createTableIfMissing: true, // This will use the 'sessions' table we already have
   tableName: "sessions",
 });

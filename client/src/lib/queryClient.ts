@@ -1,4 +1,4 @@
-import { QueryClient, QueryFunction } from "@tanstack/react-query";
+import { MutationCache, QueryCache, QueryClient, QueryFunction } from "@tanstack/react-query";
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || "";
 
@@ -23,8 +23,7 @@ async function throwIfResNotOk(res: Response) {
     } catch {
       // Not JSON (a proxy or gateway page): show the text as it is
     }
-    // isUnauthorizedError() looks for the 401 prefix; everything else is shown to the student
-    throw new ApiError(res.status === 401 ? `401: ${message}` : message, res.status);
+    throw new ApiError(message, res.status);
   }
 }
 
@@ -62,10 +61,19 @@ export const getQueryFn: <T>(options: {
     return await res.json();
   };
 
+export const AUTH_USER = ["/api/auth/user"];
+
+/** Whichever call first finds the session gone, the router sees no user and goes to the login page. */
+const onError = (err: Error) => {
+  if (err instanceof ApiError && err.status === 401) queryClient.setQueryData(AUTH_USER, null);
+};
+
 export const queryClient = new QueryClient({
+  queryCache: new QueryCache({ onError }),
+  mutationCache: new MutationCache({ onError }),
   defaultOptions: {
     queries: {
-      queryFn: getQueryFn({ on401: "returnNull" }),
+      queryFn: getQueryFn({ on401: "throw" }),
       refetchInterval: false,
       refetchOnWindowFocus: false,
       staleTime: Infinity,

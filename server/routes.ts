@@ -2,11 +2,9 @@ import type { Express, Request, Response } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { z } from "zod";
-import bcrypt from "bcryptjs";
-import crypto from "crypto";
 import { aiFor, registerAiKeyRoutes } from "./aiKeys";
 import { isAuthenticated } from "./auth"; // Our new middleware
-import { companyPattern, OFFERED_FORMATS, paperPlan, questionsThrough, SECTIONS } from "@shared/exam";
+import { companyPattern, OFFERED_FORMATS, paperPlan, questionsThrough, SECTIONS, SUBJECTS, type Subject } from "@shared/exam";
 import type { Test, TestAttempt } from "@shared/schema";
 import { finalResult, gradeAnswers, secondsTaken, sectionClock } from "./grading";
 import { handle, HttpError, ownedBy } from "./handle";
@@ -19,7 +17,6 @@ import {
   toPublicQuestion,
   GenerationLimiter,
   generationLimitsFromEnv,
-  GENERATION_FIELD_LIMITS,
 } from "./security";
 
 const generationLimits = generationLimitsFromEnv(process.env);
@@ -29,10 +26,10 @@ setInterval(() => generationLimiter.sweep(), 5 * 60 * 1000);
 const newTest = z.discriminatedUnion("format", [
   z.object({
     format: z.literal("objective"),
-    subject: z.string().trim().min(1).max(GENERATION_FIELD_LIMITS.subject),
+    subject: z.enum(Object.keys(SUBJECTS) as [Subject, ...Subject[]]),
     difficulty: z.enum(["easy", "medium", "hard"]),
     numberOfQuestions: z.number().int().min(5).max(50),
-    context: z.string().trim().max(GENERATION_FIELD_LIMITS.context).optional(),
+    context: z.string().trim().max(500).optional(),
   }),
   // A company paper is fixed: nothing else to choose
   z.object({ format: z.enum(OFFERED_FORMATS).exclude(["objective"]) }),
@@ -80,13 +77,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const result = await exchangeSsoTicket(req.body?.ticket, {
         verifyUrl: process.env.GRADPLACIFYR_VERIFY_URL!,
         apiKey: process.env.GRADPLACIFYR_INTERNAL_API_KEY!,
-        fetch,
+        fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) }),
         findUserByEmail: (email) => storage.getUserByEmail(email),
         createUser: async ({ email, firstName, lastName }) =>
           storage.upsertUser({
             email,
-            // SSO users never type this password; it exists only to satisfy the schema.
-            hashedPassword: await bcrypt.hash(crypto.randomBytes(32).toString("hex"), 10),
+            hashedPassword: "none, signs in with GradPlacifyr", // the column can't be empty, and no password hashes to this
             firstName,
             lastName,
           }),
@@ -172,7 +168,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     const test = await storage.createTest({
       userId: user.id,
       ...(data.format === "objective"
-        ? { title: `${data.subject} - ${data.difficulty}`, subject: data.subject, difficulty: data.difficulty, context: data.context }
+        ? { title: SUBJECTS[data.subject], subject: data.subject, difficulty: data.difficulty, context: data.context }
         : { title: pattern!.label, subject: pattern!.label, difficulty: "medium", company: pattern!.company }),
       format: data.format,
       totalQuestions: plan.totalQuestions,
@@ -194,7 +190,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const ready = (await storage.getQuestionsByTestId(test.id)).length;
       const written = await writeNextQuestions(await aiFor(user.id), test, ready, await storage.getRecentQuestionTexts(user.id, test.subject));
       await storage.createQuestions(written.map((q) => ({ ...q, testId: test.id })));
-      return { ...test, questionsReady: ready + written.length };
+      return { ...test, questionsReady: (await storage.getQuestionsByTestId(test.id)).length };
     }),
   ));
 

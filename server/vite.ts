@@ -76,6 +76,9 @@ export function serveStatic(app: Express) {
     );
   }
 
+  // Built files have a hash in their name, so a browser can keep them for good. One that is gone
+  // (a page left open during a deploy) must be a 404, not index.html.
+  app.use("/assets", express.static(path.join(distPath, "assets"), { immutable: true, maxAge: "1y", fallthrough: false }));
   app.use(express.static(distPath));
 
   // fall through to index.html if the file doesn't exist
