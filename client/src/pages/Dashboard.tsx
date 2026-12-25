@@ -1,50 +1,27 @@
-import { useEffect, useMemo } from "react";
+import { useMemo } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { useToast } from "@/hooks/use-toast";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Brain, KeyRound, LogOut, Mic, Plus, Clock, Target, TrendingUp, Award } from "lucide-react";
-import { Link, useLocation } from "wouter";
+import { Link } from "wouter";
 import { ROUND_LABELS } from "@shared/exam";
 import type { Interview, TestAttempt, Test } from "@shared/schema";
-import { apiRequest } from "@/lib/queryClient";
+import { PageError } from "@/components/PageHeader";
+import { apiRequest, AUTH_USER, queryClient } from "@/lib/queryClient";
 
 type AttemptWithTest = TestAttempt & { test: Test };
 
 export default function Dashboard() {
   const { toast } = useToast();
-  const { user, isAuthenticated, isLoading } = useAuth();
-  const queryClient = useQueryClient();
-  const [, navigate] = useLocation();
+  const { user } = useAuth();
 
-  useEffect(() => {
-    if (!isLoading && !isAuthenticated) {
-      toast({
-        title: "Unauthorized",
-        description: "You are logged out. Logging in again...",
-        variant: "destructive",
-      });
-      setTimeout(() => {
-        window.location.href = import.meta.env.VITE_GRADPLACIFYR_LOGIN_URL;
-      }, 500);
-      return;
-    }
-  }, [isAuthenticated, isLoading, toast]);
-
-  const { data: attempts = [], isLoading: attemptsLoading } = useQuery<AttemptWithTest[]>({
-    queryKey: ["/api/attempts"],
-    enabled: isAuthenticated,
-  });
-
-  const { data: tests = [], isLoading: testsLoading } = useQuery<Test[]>({
-    queryKey: ["/api/tests"],
-    enabled: isAuthenticated,
-  });
+  const { data: attempts = [], isLoading: attemptsLoading, error: attemptsError } = useQuery<AttemptWithTest[]>({ queryKey: ["/api/attempts"] });
+  const { data: tests = [], isLoading: testsLoading, error: testsError } = useQuery<Test[]>({ queryKey: ["/api/tests"] });
 
   const { data: interviews = [] } = useQuery<Omit<Interview, "report" | "background">[]>({
     queryKey: ["/api/interviews"],
-    enabled: isAuthenticated,
   });
 
   // One row per generated test, joined to the attempt that best represents it.
@@ -52,7 +29,8 @@ export default function Dashboard() {
   //   1. Best *completed* attempt (highest percentage) — gives the user their best score.
   //   2. Most recent in-progress attempt — so half-finished tests don't disappear.
   //   3. null — test exists but was never started (auto-attempt creation failed, etc.).
-  type DashboardRow = { test: Test; attempt: AttemptWithTest | null };
+  // `unfinished` is a newer re-attempt that is still open, so it can be continued.
+  type DashboardRow = { test: Test; attempt: AttemptWithTest | null; unfinished: AttemptWithTest | null };
 
   const dashboardRows: DashboardRow[] = useMemo(() => {
     if (attemptsLoading || testsLoading) return [];
@@ -83,23 +61,22 @@ export default function Dashboard() {
 
     // Drive off `tests` (the master list), not `attempts`, so tests with zero
     // attempts still get a row.
+    const lastUsed = ({ test }: DashboardRow) => new Date(byTest.get(test.id)?.[0].startedAt ?? test.createdAt ?? 0).getTime();
     return tests
-      .map((test) => ({ test, attempt: pick(byTest.get(test.id) ?? []) }))
-      .sort((a, b) => {
-        // Sort by most recent attempt activity; unattempted tests sink to the bottom.
-        const aTime = a.attempt ? new Date(a.attempt.startedAt || 0).getTime() : 0;
-        const bTime = b.attempt ? new Date(b.attempt.startedAt || 0).getTime() : 0;
-        return bTime - aTime;
-      });
+      .map((test) => {
+        const list = byTest.get(test.id) ?? []; // newest first
+        const attempt = pick(list);
+        return { test, attempt, unfinished: attempt?.completedAt && !list[0].completedAt ? list[0] : null };
+      })
+      .sort((a, b) => lastUsed(b) - lastUsed(a));
   }, [attempts, tests, attemptsLoading, testsLoading]);
 
   const logoutMutation = useMutation({
     mutationFn: async () => {
       await apiRequest("POST", "/api/auth/logout");
     },
-    onSuccess: () => {
-      queryClient.clear();
-    },
+    // The router then opens the login page, which drops everything held in memory
+    onSuccess: () => queryClient.setQueryData(AUTH_USER, null),
     onError: () => {
       toast({
         title: "Logout Failed",
@@ -113,9 +90,8 @@ export default function Dashboard() {
     logoutMutation.mutate();
   };
 
-  if (isLoading || !isAuthenticated) {
-    return null;
-  }
+  const error = attemptsError ?? testsError;
+  if (error) return <PageError message={error.message} />;
 
   const totalAttempts = attempts.length;
   const marked = attempts.filter((a) => a.percentage !== null);
@@ -162,7 +138,7 @@ export default function Dashboard() {
                 <span className="sr-only sm:not-sr-only">AI key</span>
               </Button>
             </Link>
-            <Button variant="ghost" size="icon" onClick={handleLogout} disabled={logoutMutation.isPending} data-testid="button-logout">
+            <Button variant="ghost" size="icon" onClick={handleLogout} disabled={logoutMutation.isPending} aria-label="Log out" data-testid="button-logout">
               <LogOut className="h-5 w-5" />
             </Button>
           </div>
@@ -283,7 +259,7 @@ export default function Dashboard() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            {attemptsLoading ? (
+            {attemptsLoading || testsLoading ? (
               <div className="space-y-4">
                 {[1, 2, 3].map((i) => (
                   <div key={i} className="h-20 rounded-lg bg-muted animate-pulse"></div>
@@ -311,7 +287,7 @@ export default function Dashboard() {
               </div>
             ) : (
               <div className="space-y-3">
-                {dashboardRows.map(({ test, attempt }) => {
+                {dashboardRows.map(({ test, attempt, unfinished }) => {
                   const isCompleted = !!attempt?.completedAt;
                   const isInProgress = !!attempt && !isCompleted;
                   // An unfinished paper continues from its own page, a running attempt from the test
@@ -328,8 +304,6 @@ export default function Dashboard() {
                               {test.title}
                             </h4>
                             <div className="flex flex-wrap gap-2 text-sm text-muted-foreground">
-                              <span>{test.subject}</span>
-                              <span>•</span>
                               <span className="capitalize">{test.difficulty}</span>
                               <span>•</span>
                               <span>{test.totalQuestions} questions</span>
@@ -367,9 +341,14 @@ export default function Dashboard() {
                     </Card>
                   );
                   return (
-                    <Link key={test.id} href={href}>
-                      {card}
-                    </Link>
+                    <div key={test.id}>
+                      <Link href={href}>{card}</Link>
+                      {unfinished && (
+                        <Link href={`/test/${unfinished.id}`} className="inline-block px-6 py-3 text-sm font-medium underline" data-testid={`link-continue-${test.id}`}>
+                          Continue your unfinished re-attempt
+                        </Link>
+                      )}
+                    </div>
                   );
                 })}
               </div>

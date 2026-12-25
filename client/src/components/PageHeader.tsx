@@ -20,6 +20,20 @@ export function PageHeader() {
   );
 }
 
+/** For a page that couldn't load, instead of a spinner that never ends. */
+export function PageError({ message }: { message: string }) {
+  return (
+    <div className="min-h-screen bg-background">
+      <PageHeader />
+      <main role="alert" className="container mx-auto max-w-3xl space-y-4 px-6 py-12">
+        <h1 className="text-2xl font-bold">This page couldn't be opened</h1>
+        <p className="text-muted-foreground">{message}</p>
+        <Button onClick={() => window.location.reload()}>Try again</Button>
+      </main>
+    </div>
+  );
+}
+
 export function PageSpinner({ label }: { label: string }) {
   return (
     <div className="flex h-screen items-center justify-center">

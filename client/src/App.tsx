@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { Component, useEffect, type ReactNode } from "react";
 import { Switch, Route } from "wouter";
 import { queryClient } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -31,6 +31,22 @@ function GradPlacifyrRedirect() {
       <div className="h-12 w-12 animate-spin rounded-full border-4 border-primary border-t-transparent" />
     </div>
   );
+}
+
+/** Without this, an error while drawing a page leaves the student with a blank screen. */
+class ErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError = () => ({ failed: true });
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <main role="alert" className="flex h-screen flex-col items-center justify-center gap-4 p-6 text-center">
+        <h1 className="text-2xl font-bold">Something went wrong on this page</h1>
+        <p className="text-muted-foreground">Your answers are kept on this device. Reload to continue.</p>
+        <button className="underline" onClick={() => window.location.reload()}>Reload</button>
+      </main>
+    );
+  }
 }
 
 function Router() {
@@ -84,7 +100,7 @@ function App() {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <Toaster />
-        <Router />
+        <ErrorBoundary><Router /></ErrorBoundary>
         <footer className="border-t py-4 text-center text-sm text-muted-foreground">
           AIMCQTest by Nidanos ·{" "}
           <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer" className="underline">

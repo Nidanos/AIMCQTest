@@ -1,5 +1,4 @@
 import { useEffect } from "react";
-import { useAuth } from "@/hooks/useAuth";
 import { useToast } from "@/hooks/use-toast";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -12,7 +11,7 @@ import { Link, useLocation } from "wouter";
 import { MARKING_POINTS, paperPlan, sectionIndexOf } from "@shared/exam";
 import type { AttemptWithDetails } from "@shared/schema";
 import { AiKeyForm, needsKey } from "@/components/AiKey";
-import { PageHeader } from "@/components/PageHeader";
+import { PageError, PageHeader } from "@/components/PageHeader";
 import { apiRequest, queryClient, retryWhenBusy } from "@/lib/queryClient";
 import { Plus } from "lucide-react";
 import ReactMarkdown from "react-markdown";
@@ -20,28 +19,10 @@ import remarkGfm from "remark-gfm";
 
 export default function Results({ params }: { params: { attemptId: string } }) {
   const { toast } = useToast();
-  const { isAuthenticated, isLoading: authLoading } = useAuth();
   const [, navigate] = useLocation();
 
-  useEffect(() => {
-    if (!authLoading && !isAuthenticated) {
-      toast({
-        title: "Unauthorized",
-        description: "You are logged out. Logging in again...",
-        variant: "destructive",
-      });
-      setTimeout(() => {
-        window.location.href = import.meta.env.VITE_GRADPLACIFYR_LOGIN_URL;
-      }, 500);
-      return;
-    }
-  }, [isAuthenticated, authLoading, toast]);
-
   const queryKey = ["/api/attempts", params.attemptId, "results"];
-  const { data: result, isLoading } = useQuery<AttemptWithDetails>({
-    queryKey,
-    enabled: isAuthenticated,
-  });
+  const { data: result, error } = useQuery<AttemptWithDetails>({ queryKey });
 
   // One request marks a few written answers, so keep asking until every answer has its marks
   const marking = useMutation({
@@ -68,7 +49,7 @@ export default function Results({ params }: { params: { attemptId: string } }) {
       title: "New Attempt Created!",
       description: "Good luck on your re-attempt.",
     });
-    // Navigate to the new test attempt
+    queryClient.invalidateQueries({ queryKey: ["/api/attempts"], exact: true });
     navigate(`/test/${data.attemptId}`);
   },
   onError: (error: Error) => {
@@ -84,7 +65,8 @@ const handleReattempt = () => {
   reattemptMutation.mutate();
 };
 
-  if (authLoading || isLoading || !result) {
+  if (error && !result) return <PageError message={error.message} />;
+  if (!result) {
     return (
       <div className="flex h-screen items-center justify-center">
         <div className="text-center space-y-4">

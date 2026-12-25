@@ -1,5 +1,4 @@
-import { useEffect, useState } from "react";
-import { useAuth } from "@/hooks/useAuth";
+import { useState } from "react";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
@@ -12,11 +11,11 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { Brain, ArrowLeft, Loader2, Sparkles } from "lucide-react";
-import { Link, useLocation } from "wouter";
+import { Loader2, Sparkles } from "lucide-react";
+import { useLocation } from "wouter";
 import { apiRequest, queryClient } from "@/lib/queryClient";
-import { isUnauthorizedError } from "@/lib/authUtils";
-import { COMPANY_PATTERNS, OFFERED_FORMATS, paperPlan } from "@shared/exam";
+import { PageHeader } from "@/components/PageHeader";
+import { COMPANY_PATTERNS, OFFERED_FORMATS, paperPlan, SUBJECTS } from "@shared/exam";
 
 const formSchema = z.object({
   subject: z.string(),
@@ -36,23 +35,8 @@ const FORMAT_TEXT: Record<(typeof OFFERED_FORMATS)[number], { label: string; des
 
 export default function GenerateTest() {
   const { toast } = useToast();
-  const { isAuthenticated, isLoading: authLoading } = useAuth();
   const [, navigate] = useLocation();
   const [charCount, setCharCount] = useState(0);
-
-  useEffect(() => {
-    if (!authLoading && !isAuthenticated) {
-      toast({
-        title: "Unauthorized",
-        description: "You are logged out. Logging in again...",
-        variant: "destructive",
-      });
-      setTimeout(() => {
-        window.location.href = import.meta.env.VITE_GRADPLACIFYR_LOGIN_URL;
-      }, 500);
-      return;
-    }
-  }, [isAuthenticated, authLoading, toast]);
 
   const form = useForm<FormData>({
     resolver: zodResolver(formSchema),
@@ -76,17 +60,6 @@ export default function GenerateTest() {
       navigate(`/exam/${testId}`);
     },
     onError: (error: Error) => {
-      if (isUnauthorizedError(error)) {
-        toast({
-          title: "Unauthorized",
-          description: "You are logged out. Logging in again...",
-          variant: "destructive",
-        });
-        setTimeout(() => {
-          window.location.href = import.meta.env.VITE_GRADPLACIFYR_LOGIN_URL;
-        }, 500);
-        return;
-      }
       toast({
         title: "Generation Failed",
         description: error.message || "Failed to start test generation. Please try again.",
@@ -99,33 +72,12 @@ export default function GenerateTest() {
     generateMutation.mutate(data);
   };
 
-  if (authLoading || !isAuthenticated) {
-    return null;
-  }
-
   const isBusy = generateMutation.isPending || generateMutation.isSuccess;
   const format = form.watch("format");
 
   return (
     <div className="min-h-screen bg-background">
-      {/* Header */}
-      <header className="sticky top-0 z-50 w-full border-b bg-background/95 backdrop-blur">
-        <div className="container mx-auto flex h-16 items-center justify-between px-6">
-          <div className="flex items-center gap-4">
-            <Link href="/">
-              <Button variant="ghost" size="icon" data-testid="button-back">
-                <ArrowLeft className="h-5 w-5" />
-              </Button>
-            </Link>
-            <div className="flex items-center gap-2">
-              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary">
-                <Brain className="h-5 w-5 text-primary-foreground" />
-              </div>
-              <span className="text-xl font-bold">TestAI</span>
-            </div>
-          </div>
-        </div>
-      </header>
+      <PageHeader />
 
       <div className="container mx-auto px-6 py-12 max-w-3xl">
         <div className="mb-8 space-y-2">
@@ -199,20 +151,7 @@ export default function GenerateTest() {
                           </SelectTrigger>
                         </FormControl>
                         <SelectContent>
-                          <SelectItem value="data-structures">Data Structures</SelectItem>
-                          <SelectItem value="algorithms">Algorithms</SelectItem>
-                          <SelectItem value="system-design">System Design</SelectItem>
-                          <SelectItem value="databases">Databases</SelectItem>
-                          <SelectItem value="operating-systems">Operating Systems</SelectItem>
-                          <SelectItem value="networking">Networking</SelectItem>
-                          <SelectItem value="web-development">Web Development</SelectItem>
-                          <SelectItem value="machine-learning">Machine Learning</SelectItem>
-                          <SelectItem value="cloud-computing">Cloud Computing</SelectItem>
-                          <SelectItem value="javascript">JavaScript</SelectItem>
-                          <SelectItem value="python">Python</SelectItem>
-                          <SelectItem value="java">Java</SelectItem>
-                          <SelectItem value="cpp">C++</SelectItem>
-                          <SelectItem value="aptitude-and-reasoning">Aptitude and Reasoning</SelectItem>
+                          {Object.entries(SUBJECTS).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
                         </SelectContent>
                       </Select>
                       <FormDescription>
@@ -249,7 +188,6 @@ export default function GenerateTest() {
                                   htmlFor="easy"
                                   className="flex flex-col items-center justify-between rounded-lg border-2 border-muted bg-popover p-4 hover-elevate peer-data-[state=checked]:border-primary peer-data-[state=checked]:bg-primary/5 cursor-pointer"
                                 >
-                                  <span className="text-2xl mb-2">🟢</span>
                                   <span className="font-semibold">Easy</span>
                                 </FormLabel>
                               </div>
@@ -268,7 +206,6 @@ export default function GenerateTest() {
                                   htmlFor="medium"
                                   className="flex flex-col items-center justify-between rounded-lg border-2 border-muted bg-popover p-4 hover-elevate peer-data-[state=checked]:border-primary peer-data-[state=checked]:bg-primary/5 cursor-pointer"
                                 >
-                                  <span className="text-2xl mb-2">🟡</span>
                                   <span className="font-semibold">Medium</span>
                                 </FormLabel>
                               </div>
@@ -287,7 +224,6 @@ export default function GenerateTest() {
                                   htmlFor="hard"
                                   className="flex flex-col items-center justify-between rounded-lg border-2 border-muted bg-popover p-4 hover-elevate peer-data-[state=checked]:border-primary peer-data-[state=checked]:bg-primary/5 cursor-pointer"
                                 >
-                                  <span className="text-2xl mb-2">🔴</span>
                                   <span className="font-semibold">Hard</span>
                                 </FormLabel>
                               </div>

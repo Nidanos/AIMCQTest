@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import type { User } from "@shared/schema";
-import { getQueryFn } from "@/lib/queryClient";
+import { AUTH_USER, getQueryFn } from "@/lib/queryClient";
 
 export function useAuth() {
   const { data: user, isLoading } = useQuery<User | null>({
-    queryKey: ["/api/auth/user"],
+    queryKey: AUTH_USER,
     queryFn: getQueryFn({ on401: "returnNull" }),
     retry: false,
   });

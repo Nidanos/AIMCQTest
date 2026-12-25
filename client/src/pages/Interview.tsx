@@ -5,7 +5,7 @@ import { Link } from "wouter";
 import { INTERVIEW_QUESTIONS, MAX_ANSWER_SECONDS, MAX_TYPED_ANSWER, ROUND_LABELS } from "@shared/exam";
 import type { InterviewWithTurns } from "@shared/schema";
 import { AiKeyForm, needsKey } from "@/components/AiKey";
-import { PageHeader, PageSpinner } from "@/components/PageHeader";
+import { PageError, PageHeader, PageSpinner } from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
@@ -20,7 +20,7 @@ export default function Interview({ params }: { params: { id: string } }) {
   const [ended, setEnded] = useState(false);
   const update = (updated: InterviewWithTurns) => queryClient.setQueryData(queryKey, updated);
 
-  if (error) return <Layout><p role="alert">{error.message}</p></Layout>;
+  if (error && !interview) return <PageError message={error.message} />;
   if (!interview) return <PageSpinner label="Loading interview..." />;
   if (interview.completedAt) return <Layout><Report interview={interview} /></Layout>;
 
@@ -63,10 +63,16 @@ function Room({ interview, answered, onUpdate, onEnd }: RoomProps) {
 
   const startAnswer = () => {
     stopSpeaking();
-    send.reset();
     setSecondsLeft(MAX_ANSWER_SECONDS);
-    if (stream.current) stopRecording.current = record(stream.current);
-    setPhase("answering");
+    try {
+      if (stream.current) stopRecording.current = record(stream.current);
+      setPhase("answering");
+    } catch (err) {
+      // For example a headset that was unplugged: go back to the choice of microphone or typing
+      console.warn("Recording can't start:", err);
+      setMicError(true);
+      setMode(null);
+    }
   };
 
   const finishAnswer = async () => {
@@ -104,6 +110,7 @@ function Room({ interview, answered, onUpdate, onEnd }: RoomProps) {
   useEffect(() => () => stream.current?.getTracks().forEach((track) => track.stop()), []);
 
   const joinWithVoice = async () => {
+    setMicError(false);
     try {
       stream.current = await navigator.mediaDevices.getUserMedia({ audio: true });
       setMode("voice");
@@ -164,7 +171,7 @@ function Room({ interview, answered, onUpdate, onEnd }: RoomProps) {
             <p>{send.error.message}</p>
             <div className="flex flex-wrap gap-3">
               <Button onClick={() => send.mutate(questionMissing ? undefined : send.variables)} data-testid="button-send-again">Send again</Button>
-              {mode === "voice" && !questionMissing && <Button variant="outline" onClick={startAnswer}>Record again</Button>}
+              {mode === "voice" && !questionMissing && <Button variant="outline" onClick={() => { send.reset(); startAnswer(); }}>Record again</Button>}
             </div>
           </div>
         ) : (
