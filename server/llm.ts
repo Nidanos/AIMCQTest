@@ -59,6 +59,10 @@ export async function checkKey(apiKey: string): Promise<string | null> {
   }
 }
 
+/** Zod puts the largest safe integer on every whole number as its limit. Groq's strict mode takes only part of JSON Schema, so leave those out. */
+export const replyFormat = (schema: z.ZodType, name: string): ReturnType<typeof zodResponseFormat> =>
+  JSON.parse(JSON.stringify(zodResponseFormat(schema, name), (_key, value) => (Math.abs(value) === Number.MAX_SAFE_INTEGER ? undefined : value)));
+
 interface AskOptions<T, R> {
   name: string;
   /** Keep to plain types: strict mode supports only part of JSON Schema. Check lengths and ranges in `check`. */
@@ -85,7 +89,7 @@ export async function askJson<T, R>(ai: OpenAI, options: AskOptions<T, R>): Prom
         temperature,
         max_tokens: maxTokens,
         reasoning_effort: careful && THINKS ? "medium" : REASONING_EFFORT,
-        response_format: zodResponseFormat(schema, name),
+        response_format: replyFormat(schema, name),
         messages: [
           { role: "system", content: system + rejected },
           { role: "user", content: JSON.stringify(input) },
