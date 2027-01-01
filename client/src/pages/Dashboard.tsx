@@ -112,7 +112,7 @@ export default function Dashboard() {
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary">
               <Brain className="h-5 w-5 text-primary-foreground" />
             </div>
-            <span className="text-xl font-bold">TestAI</span>
+            <span className="text-xl font-bold">AIMCQTest</span>
           </div>
           <div className="flex items-center gap-4">
             <div className="flex items-center gap-3">
