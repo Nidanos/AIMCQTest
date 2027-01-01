@@ -5,7 +5,9 @@ import { COMPANY_PATTERNS, paperPlan, questionsThrough, sectionIndexOf } from "@
 import type { Question, UserAnswer } from "@shared/schema";
 import { checkMcqs, checkWritten, keepAgreed, keepSound, nextBatch } from "../papers";
 import { checkMarks, firstGroup } from "../marking";
+import { z } from "zod";
 import { checkReport, openingQuestion } from "../interview";
+import { replyFormat } from "../llm";
 
 const mcq = { questionText: "2 + 2?", solution: "Two pairs make four.", correctOption: "4", wrongOptions: ["3", "5", "6"] };
 const five = ["a", "b", "c", "d", "e"];
@@ -163,4 +165,9 @@ test("the interview score is the average of its answers", () => {
 test("the interview opens like a person would", () => {
   assert.match(openingQuestion("Asha", "Backend Developer", "Acme"), /^Hello Asha, .*Backend Developer role at Acme\./);
   assert.match(openingQuestion(null, "Data Analyst", null), /^Hello, .*Data Analyst role\. /);
+});
+
+test("whole numbers are asked for without the limits Zod adds", () => {
+  const format = replyFormat(z.object({ score: z.number().int() }), "reply");
+  assert.deepEqual(format.json_schema.schema?.properties, { score: { type: "integer" } });
 });

@@ -21,7 +21,7 @@ const formSchema = z.object({
   subject: z.string(),
   difficulty: z.enum(["easy", "medium", "hard"]),
   format: z.enum(OFFERED_FORMATS),
-  numberOfQuestions: z.coerce.number().min(5, "Minimum 5 questions").max(50, "Maximum 50 questions"),
+  numberOfQuestions: z.coerce.number<number>().min(5, "Minimum 5 questions").max(50, "Maximum 50 questions"),
   context: z.string().optional(),
 }).refine((t) => t.format !== "objective" || t.subject, { path: ["subject"], message: "Subject is required" });
 
